@@ -112,7 +112,14 @@ class CanvasWebGLShaderSpoofer:
 
                 WebGLRenderingContext.prototype.getParameter = webglHandler;
                 if (typeof window.WebGL2RenderingContext !== 'undefined' && WebGL2RenderingContext.prototype.getParameter) {{
-                    WebGL2RenderingContext.prototype.getParameter = webglHandler;
+                    const origGetParameter2 = WebGL2RenderingContext.prototype.getParameter;
+                    const webgl2Handler = function(param) {{
+                        if (param === UNMASKED_VENDOR_WEBGL || param === 37445) return 'Intel Inc.';
+                        if (param === UNMASKED_RENDERER_WEBGL || param === 37446) return 'Intel(R) Iris(TM) Xe Graphics Direct3D11 vs_5_0 ps_5_0';
+                        return origGetParameter2.apply(this, arguments);
+                    }};
+                    if (window.makeNative) window.makeNative(webgl2Handler, 'getParameter');
+                    WebGL2RenderingContext.prototype.getParameter = webgl2Handler;
                 }}
             }}
         }})();

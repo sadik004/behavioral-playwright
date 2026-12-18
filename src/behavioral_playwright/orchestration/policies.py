@@ -76,9 +76,11 @@ class ApprovalManager:
     """Manages Human-in-the-Loop (HITL) approval ticketing and status resolution."""
 
     def __init__(self, require_approval_for: Optional[Set[ActionType]] = None) -> None:
-        self.require_approval_for = require_approval_for or {
-            ActionType.EXTERNAL_SIDE_EFFECT,
-        }
+        self.require_approval_for = (
+            set(require_approval_for)
+            if require_approval_for is not None
+            else {ActionType.EXTERNAL_SIDE_EFFECT}
+        )
         self._tickets: Dict[str, ApprovalTicket] = {}
 
     def needs_approval(self, step: WorkflowStep) -> bool:

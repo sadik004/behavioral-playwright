@@ -1,5 +1,9 @@
 """Resilience, fault tolerance, and recovery primitives."""
 
+from behavioral_playwright.resilience.challenge_coordinator import (
+    ChallengeActionOutcome,
+    ChallengeResilienceCoordinator,
+)
 from behavioral_playwright.resilience.circuit_breaker import (
     CircuitBreaker,
     CircuitState,
@@ -24,6 +28,8 @@ from behavioral_playwright.resilience.taxonomy import (
 )
 
 __all__ = [
+    "ChallengeActionOutcome",
+    "ChallengeResilienceCoordinator",
     "CircuitBreaker",
     "CircuitState",
     "FailureCategory",

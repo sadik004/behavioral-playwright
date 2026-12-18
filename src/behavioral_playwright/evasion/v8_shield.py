@@ -72,7 +72,12 @@ class V8BytecodeShield:
                     const fname = frame.getFileName() || '';
                     return !fname.includes('playwright') && !fname.includes('powerhand');
                 });
-                return origPrepareStackTrace ? origPrepareStackTrace(err, filtered) : err.stack;
+                if (origPrepareStackTrace) {
+                    return origPrepareStackTrace(err, filtered);
+                }
+                const header = (err.name || 'Error') + (err.message ? ': ' + err.message : '');
+                const body = filtered.map(frame => '    at ' + frame).join('\\n');
+                return body ? header + '\\n' + body : header;
             };
         })();
         """

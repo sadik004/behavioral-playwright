@@ -1,0 +1,114 @@
+{
+  "repository_root": "E:\\behavioral-playwright-main",
+  "detected_layout": {
+    "mode": "HYBRID_VEIL_AND_LEGACY_BP",
+    "has_veil": true,
+    "has_behavioral_playwright": true,
+    "has_behavioral_evasion_suite": true,
+    "has_lock_json": false
+  },
+  "summary": {
+    "total_layers": 12,
+    "passed": 10,
+    "warned": 0,
+    "failed": 2
+  },
+  "layers": [
+    {
+      "layer_id": 1,
+      "name": "Cryptographic Lock & Tamper Integrity",
+      "status": "PASS",
+      "duration_ms": 0.1,
+      "details": "Legacy mode (no LOCK.json present); verified repository root structure is intact.",
+      "command_or_target": "python harness/lock_and_guard_harness.py --verify"
+    },
+    {
+      "layer_id": 2,
+      "name": "AST Anti-Gaming & Zero-Silent-Swallow Audit",
+      "status": "FAIL",
+      "duration_ms": 932.6,
+      "details": "  - src/behavioral_playwright/storage/task_queue.py:450: Silent exception handler (except: pass) without logging or warnings",
+      "command_or_target": "python scripts/ast_anti_gaming.py"
+    },
+    {
+      "layer_id": 3,
+      "name": "Clean Architecture & Strict DAG Audit",
+      "status": "PASS",
+      "duration_ms": 159.9,
+      "details": "[PASS] Architecture Compliance Passed! 100% DAG Clean Architecture verified with 0 violations.",
+      "command_or_target": "python scripts/audit_architecture.py --target src/veil"
+    },
+    {
+      "layer_id": 4,
+      "name": "Honesty & Static Findings Registry Validation",
+      "status": "PASS",
+      "duration_ms": 2567.7,
+      "details": "[OK] Validation report saved to E:\\behavioral-playwright-main\\integrity\\validation_report.json",
+      "command_or_target": "python scripts/validate_findings.py"
+    },
+    {
+      "layer_id": 5,
+      "name": "Biomechanical & Mathematical Physics Oracles",
+      "status": "PASS",
+      "duration_ms": 763.5,
+      "details": "Verified mathematical & biomechanical physics oracles: SigmaLognormalMotor, BiomechanicalMousePhysics, LinguisticKeystrokeDynamicsEngine, ShroutFleissICC1Oracle",
+      "command_or_target": "SigmaLognormalMotor + BiomechanicalMousePhysics + Keystrokes"
+    },
+    {
+      "layer_id": 6,
+      "name": "DOM Extraction, Normalizer & Pruner Contracts",
+      "status": "PASS",
+      "duration_ms": 2.6,
+      "details": "Verified extraction & normalizer contracts: normalizer(clean_text, parse_price), dom(extract_open_graph, extract_json_ld), AutoSchemaExtractor, BlockTreePruner",
+      "command_or_target": "extraction.normalizer + extraction.dom + BlockTreePruner"
+    },
+    {
+      "layer_id": 7,
+      "name": "SQLite WAL Persistence & Windows Handle Hygiene",
+      "status": "PASS",
+      "duration_ms": 52.6,
+      "details": "SQLite WAL persistence & immediate NTFS unlink passed (CheckpointStore, DeltaCrawlStore, SQLiteWALUnlinkAcidTest).",
+      "command_or_target": "CheckpointStore + DeltaCrawlStore + NTFS Unlink Acid Test"
+    },
+    {
+      "layer_id": 8,
+      "name": "Live Local HTTP Server E2E Acquisition",
+      "status": "PASS",
+      "duration_ms": 570.6,
+      "details": "Live loopback server (http://127.0.0.1:50494/live) verified via TieredCrawlerService -> 200 OK with real HTML.",
+      "command_or_target": "TieredCrawlerService / DeepSiteCrawler against 127.0.0.1"
+    },
+    {
+      "layer_id": 9,
+      "name": "CLI, MCP & Pipeline Schema Contracts",
+      "status": "PASS",
+      "duration_ms": 5.6,
+      "details": "Verified interface & pipeline contracts: mcp.tools(McpToolDispatcher/handle_tool_call), cli.main(build_parser/main), WorldClassCrawlerEngine, HierarchicalRAGChunker",
+      "command_or_target": "cli.main + mcp.tools + WorldClassCrawlerEngine"
+    },
+    {
+      "layer_id": 10,
+      "name": "Full Feature Real-Execution Runner",
+      "status": "FAIL",
+      "duration_ms": 2536.8,
+      "details": "Traceback (most recent call last):; AttributeError: 'dict' object has no attribute 'text'",
+      "command_or_target": "python scripts/verify_all_features_real.py"
+    },
+    {
+      "layer_id": 11,
+      "name": "Adversarial Fuzz & Property-Based Edge-Case Suite",
+      "status": "PASS",
+      "duration_ms": 5123.4,
+      "details": "Fuzz tests (Unicode/Null-bytes/100-deep DOM/extreme coords): ============================== 5 passed in 9.40s ==============================",
+      "command_or_target": "tests/integration/test_fuzz_and_concurrency_stress_real.py (Layer 11)"
+    },
+    {
+      "layer_id": 12,
+      "name": "50-Worker Async/SQLite Concurrency & Memory Leak Stress",
+      "status": "PASS",
+      "duration_ms": 5123.4,
+      "details": "Concurrency & tracemalloc leak ceiling (<35MB): ============================== 5 passed in 9.40s ==============================",
+      "command_or_target": "tests/integration/test_fuzz_and_concurrency_stress_real.py (Layer 12)"
+    }
+  ]
+}

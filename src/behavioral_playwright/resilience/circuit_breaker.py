@@ -40,6 +40,9 @@ class CircuitBreaker:
         self._failure_count = 0
         self._last_state_change = self._clock_fn()
         self._half_open_successes = 0
+        self._active_cooldown_sec = float(self.config.recovery_timeout)
+        self._last_failure_reason: Optional[str] = None
+        self._last_status_code: Optional[int] = None
         self._lock = asyncio.Lock()
 
     @property
@@ -48,9 +51,20 @@ class CircuitBreaker:
         current_time = self._clock_fn()
         if self._state == CircuitState.OPEN:
             elapsed = current_time - self._last_state_change
-            if elapsed >= self.config.recovery_timeout:
+            if elapsed >= self._active_cooldown_sec:
                 self._transition_to(CircuitState.HALF_OPEN)
         return self._state
+
+    @property
+    def is_open(self) -> bool:
+        return self.state == CircuitState.OPEN
+
+    @property
+    def remaining_cooldown_sec(self) -> float:
+        if self.state != CircuitState.OPEN:
+            return 0.0
+        elapsed = self._clock_fn() - self._last_state_change
+        return max(0.0, self._active_cooldown_sec - elapsed)
 
     @property
     def failure_count(self) -> int:
@@ -63,6 +77,9 @@ class CircuitBreaker:
         if new_state == CircuitState.CLOSED:
             self._failure_count = 0
             self._half_open_successes = 0
+            self._active_cooldown_sec = float(self.config.recovery_timeout)
+            self._last_failure_reason = None
+            self._last_status_code = None
         elif new_state == CircuitState.HALF_OPEN:
             self._half_open_successes = 0
 
@@ -75,14 +92,54 @@ class CircuitBreaker:
         elif self.state == CircuitState.CLOSED:
             self._failure_count = 0
 
-    def record_failure(self) -> None:
-        """Records an operation failure."""
+    def record_failure(
+        self,
+        status_code: Optional[int] = None,
+        error_type: Optional[str] = None,
+        *,
+        force_open: bool = False,
+        cooldown_sec: Optional[float] = None,
+    ) -> None:
+        """Records an operation failure with optional HTTP status/error cooldown handling."""
         self._failure_count += 1
-        if self.state == CircuitState.HALF_OPEN:
+        if status_code is not None:
+            self._last_status_code = status_code
+        if error_type is not None:
+            self._last_failure_reason = error_type
+
+        is_challenge_or_rate_limit = status_code in (403, 429) or error_type in (
+            "ip_ban_429_403",
+            "challenge_loop",
+            "rate_limit_429",
+            "waf_403",
+        )
+        if cooldown_sec is not None:
+            self._active_cooldown_sec = float(cooldown_sec)
+        elif is_challenge_or_rate_limit:
+            self._active_cooldown_sec = float(self.config.recovery_timeout)
+
+        current_state = self.state
+        if force_open or current_state == CircuitState.HALF_OPEN:
             self._transition_to(CircuitState.OPEN)
-        elif self.state == CircuitState.CLOSED:
+        elif current_state == CircuitState.CLOSED:
             if self._failure_count >= self.config.failure_threshold:
                 self._transition_to(CircuitState.OPEN)
+
+    def trigger_cooldown(
+        self,
+        reason: str,
+        cooldown_sec: Optional[float] = None,
+        status_code: Optional[int] = None,
+    ) -> CircuitState:
+        """Transitions circuit breaker to OPEN with an explicit cooldown window."""
+        self._last_failure_reason = reason
+        if status_code is not None:
+            self._last_status_code = status_code
+        self._active_cooldown_sec = float(
+            cooldown_sec if cooldown_sec is not None else self.config.recovery_timeout
+        )
+        self._transition_to(CircuitState.OPEN)
+        return self._state
 
     def reset(self) -> None:
         """Manually resets circuit breaker back to CLOSED state."""

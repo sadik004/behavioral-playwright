@@ -48,7 +48,7 @@
         "issubclass_provider_bp_base": true,
         "caught_by_global_pue": false,
         "caught_by_behavioral_base": false,
-        "actual_raised_class": "veil.providers.browser._HarnessDivergenceTrigger",
+        "actual_raised_class": "behavioral_playwright.providers.browser._HarnessDivergenceTrigger",
         "verdict": "CONFIRMED: Caller catching behavioral_playwright.exceptions.ProviderUnavailableError fails to catch provider error."
       }
     },
@@ -82,7 +82,7 @@
         "has_worker_patch_code": false,
         "has_hw_concurrency_patch_code": false,
         "has_webdriver_patch_code": true,
-        "total_stealth_script_bytes": 21080
+        "total_stealth_script_bytes": 24449
       },
       "hardware_claims": {
         "dma_bridge_is_connected": false,

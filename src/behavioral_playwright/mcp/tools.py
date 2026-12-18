@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -276,6 +277,20 @@ MCP_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "storage_state": {"type": "string", "default": "linkedin_state.json", "description": "Path to storage state JSON"},
             },
             "required": ["new_about"],
+        },
+    },
+    {
+        "name": "gmaps_search_and_enrich",
+        "description": "Apify-grade Google Maps Places & Website Contact/Tech-Stack Enricher (XHR interception, CID/place_id dedup, email/social/GHL/WordPress/Shopify/HubSpot detection).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query (e.g. 'dentist in austin tx')"},
+                "max_results": {"type": "integer", "default": 20, "description": "Maximum unique places to collect"},
+                "enrich_websites": {"type": "boolean", "default": True, "description": "Run 4-stage website contact & tech-stack enrichment"},
+                "headless": {"type": "boolean", "default": True, "description": "Run browser headlessly"},
+            },
+            "required": ["query"],
         },
     },
     {
@@ -617,6 +632,66 @@ MCP_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "meta_spy_ads",
+        "description": "Scrapes live Meta Ad Library advertisements by query or location (e.g. 'Mohammadpur', 'Restaurant Gulshan', 'Leather'), unquotes outbound tracking links, calculates ad age in days, and extracts clean landing page URLs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keyword or geographic location to inspect in Meta Ad Library"},
+                "country": {"type": "string", "default": "BD", "description": "2-letter ISO country code (default: BD)"},
+                "max_ads": {"type": "integer", "default": 20, "description": "Maximum number of ad cards to scan and return"},
+                "scroll_steps": {"type": "integer", "default": 3, "description": "Number of scroll passes to trigger lazy-loaded cards"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "audit_capi_gtm",
+        "description": "Deeply audits a target website for Meta Pixel presence, Google Tag Manager (GTM) container IDs, Server-Side CAPI activity, and eventID deduplication readiness.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Target website URL to audit for CAPI, GTM, and tracking defects"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "audit_consent_mode",
+        "description": "Audits a target website for Google Consent Mode v2 compliance, decoding &gcs= and &gcd= network signals, certified CMP banner status, and audience loss estimation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Target website URL to audit for Google Consent Mode v2"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "verify_checkout_funnel",
+        "description": "Simulates an autonomous customer journey (ViewContent -> AddToCart -> Checkout), verifying eventID deduplication, currency/value payloads, and catching checkout page JS crashes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Target e-commerce store or product URL to simulate and audit"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "generate_executive_pitch",
+        "description": "Synthesizes an executive pitch and turnkey fix bundle aggregating CAPI, Consent Mode v2, and Funnel audits.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Target website URL to generate audit pitch and fix bundle for"},
+                "monthly_budget": {"type": "number", "description": "Monthly advertising budget (default 100,000)"},
+                "currency": {"type": "string", "description": "Currency code (default 'BDT')", "default": "BDT"},
+            },
+            "required": ["url"],
+        },
+    },
 ]
 
 
@@ -654,17 +729,27 @@ class McpToolDispatcher:
         if page is None:
             page_dead = True
         else:
-            if getattr(page, "is_closed", lambda: False)():
+            is_closed_res = getattr(page, "is_closed", lambda: False)()
+            if inspect.iscoroutine(is_closed_res):
+                is_closed_res.close()
+            elif is_closed_res:
                 page_dead = True
             raw_page = getattr(page, "raw_page", None)
             if raw_page is not None:
-                if getattr(raw_page, "is_closed", lambda: False)():
+                raw_closed_res = getattr(raw_page, "is_closed", lambda: False)()
+                if inspect.iscoroutine(raw_closed_res):
+                    raw_closed_res.close()
+                elif raw_closed_res:
                     page_dead = True
                 ctx = getattr(raw_page, "context", None)
                 if ctx is not None:
                     browser = getattr(ctx, "browser", None)
-                    if browser is not None and hasattr(browser, "is_connected") and not browser.is_connected():
-                        page_dead = True
+                    if browser is not None and hasattr(browser, "is_connected"):
+                        conn_res = browser.is_connected()
+                        if inspect.iscoroutine(conn_res):
+                            conn_res.close()
+                        elif not conn_res:
+                            page_dead = True
                 channel = getattr(raw_page, "_channel", None)
                 if channel is not None and getattr(channel, "_connection", None) is None:
                     page_dead = True
@@ -817,7 +902,7 @@ class McpToolDispatcher:
                 structured_data: Dict[str, Any] = {}
 
                 try:
-                    text_content = await extractor.extract_text(html)
+                    text_content = await extractor.extract_text(html, selector="body")
                 except Exception as exc:
                     logger.debug("extract_text error: %s", exc)
 
@@ -959,16 +1044,53 @@ class McpToolDispatcher:
                     return {"error": "Missing required argument 'url'"}
 
                 bp = await self._ensure_session()
+                from dataclasses import asdict
+                from behavioral_playwright.crawling.clearance_bridge import BrowserClearanceBridge
+                from behavioral_playwright.resilience.challenge_coordinator import ChallengeResilienceCoordinator
+                from behavioral_playwright.resilience.circuit_breaker import CircuitBreaker
+
+                if not hasattr(self, "_challenge_coordinator") or self._challenge_coordinator is None:
+                    self._challenge_coordinator = ChallengeResilienceCoordinator(
+                        loop_detector=bp.powerplay.loop_detector,
+                        circuit_breaker=CircuitBreaker(),
+                        proxy_pool=getattr(getattr(bp, "proxy", None), "pool", None),
+                        clearance_bridge=BrowserClearanceBridge(),
+                    )
+                coordinator = self._challenge_coordinator
+
+                status_code = 200
+                resp_headers: Dict[str, str] = {}
+                body_text = ""
+                nav_resp = None
                 try:
-                    await bp.goto(url)
+                    nav_resp = await bp.goto(url)
                 except Exception as exc:
                     logger.debug("stealth_navigate goto retry: %s", exc)
                     try:
                         await self.close()
                         bp = await self._ensure_session()
-                        await bp.goto(url)
+                        nav_resp = await bp.goto(url)
                     except Exception as exc2:
                         logger.debug("stealth_navigate fallback: %s", exc2)
+
+                if nav_resp is not None:
+                    raw_status = getattr(nav_resp, "status", None)
+                    if callable(raw_status):
+                        try:
+                            raw_status = raw_status()
+                        except Exception:
+                            raw_status = None
+                    if isinstance(raw_status, int):
+                        status_code = raw_status
+                    raw_headers = getattr(nav_resp, "headers", None)
+                    if callable(raw_headers):
+                        try:
+                            raw_headers = raw_headers()
+                        except Exception:
+                            raw_headers = None
+                    if isinstance(raw_headers, dict):
+                        resp_headers = {str(k): str(v) for k, v in raw_headers.items()}
+
                 title = ""
                 try:
                     if hasattr(bp, "page") and bp.page:
@@ -976,15 +1098,42 @@ class McpToolDispatcher:
                             title = await bp.page.get_title()
                         elif hasattr(bp.page, "title"):
                             title = await bp.page.title()
+                        raw_page = getattr(bp.page, "raw_page", None) or getattr(bp.page, "_page", bp.page)
+                        if hasattr(raw_page, "content"):
+                            body_text = str(await raw_page.content() or "")
                 except Exception as exc:
-                    logger.debug("Error getting title: %s", exc)
-                loop_eval = bp.powerplay.loop_detector.record_navigation(url)
+                    logger.debug("Error getting title/content: %s", exc)
+
+                is_challenge = coordinator.clearance_bridge.is_challenge_response(
+                    status_code, headers=resp_headers, body=body_text or title
+                )
+                outcome = await coordinator.handle_navigation_event(
+                    url,
+                    status_code=status_code,
+                    is_challenge=is_challenge,
+                )
+                if outcome.action in ("HANDOFF_PENDING", "ABORTED", "COOLDOWN_ABORT"):
+                    return {
+                        "status": "handoff_required" if outcome.action == "HANDOFF_PENDING" else "aborted",
+                        "url": url,
+                        "status_code": status_code,
+                        "circuit_state": outcome.circuit_state,
+                        "quarantined_proxy": outcome.quarantined_proxy,
+                        "rotated_proxy": outcome.rotated_proxy,
+                        "handoff_ticket": asdict(outcome.handoff_ticket) if outcome.handoff_ticket else None,
+                        "auto_solve_attempted": False,
+                        "loop_evaluation": outcome.loop_evaluation,
+                    }
+
                 audit_res = bp.powerplay.audit_content_entropy(title)
                 return {
                     "status": "success",
                     "url": url,
                     "title": title,
-                    "loop_evaluation": loop_eval,
+                    "status_code": status_code,
+                    "circuit_state": outcome.circuit_state,
+                    "auto_solve_attempted": False,
+                    "loop_evaluation": outcome.loop_evaluation,
                     "content_audit": audit_res,
                 }
 
@@ -1020,23 +1169,23 @@ class McpToolDispatcher:
 
             elif tool_name == "extract_metadata":
                 url = arguments.get("url")
-                async with bp:
-                    if url:
-                        await bp.goto(url)
-                    elif not bp.page:
-                        await bp.boot()
-                    next_data = await bp.mining.extract_next_data()
-                    nuxt_data = await bp.mining.extract_nuxt_data()
-                    json_ld = await bp.mining.extract_json_ld()
-                    open_graph = await bp.mining.extract_open_graph()
-                    return {
-                        "status": "success",
-                        "url": url or getattr(bp.page, "url", ""),
-                        "next_data": next_data,
-                        "nuxt_data": nuxt_data,
-                        "json_ld": json_ld,
-                        "open_graph": open_graph,
-                    }
+                bp = await self._ensure_session()
+                if url:
+                    await bp.goto(url)
+                elif not bp.page:
+                    await bp.boot()
+                next_data = await bp.mining.extract_next_data()
+                nuxt_data = await bp.mining.extract_nuxt_data()
+                json_ld = await bp.mining.extract_json_ld()
+                open_graph = await bp.mining.extract_open_graph()
+                return {
+                    "status": "success",
+                    "url": url or getattr(bp.page, "url", ""),
+                    "next_data": next_data,
+                    "nuxt_data": nuxt_data,
+                    "json_ld": json_ld,
+                    "open_graph": open_graph,
+                }
 
             elif tool_name == "sniff_api_responses":
                 url = arguments.get("url")
@@ -1045,20 +1194,22 @@ class McpToolDispatcher:
                 if not patterns:
                     return {"error": "Missing required argument 'url_patterns'"}
 
-                async with bp:
-                    if not bp.page:
-                        await bp.boot()
-                    sniffer = bp.network.create_sniffer(bp.page)
+                bp = await self._ensure_session()
+                if not bp.page:
+                    await bp.boot()
+                sniffer = bp.network.create_sniffer(bp.page)
+                try:
                     if url:
                         await bp.goto(url)
                     payloads = await sniffer.intercept_json(patterns, timeout=timeout)
+                finally:
                     sniffer.detach()
-                    return {
-                        "status": "success",
-                        "url_patterns": patterns,
-                        "matched_payloads_count": len(payloads),
-                        "payloads": payloads,
-                    }
+                return {
+                    "status": "success",
+                    "url_patterns": patterns,
+                    "matched_payloads_count": len(payloads),
+                    "payloads": payloads,
+                }
 
             elif tool_name == "mine_google_suggest":
                 query = arguments.get("query")
@@ -1091,15 +1242,18 @@ class McpToolDispatcher:
                 depth = int(arguments.get("depth", 2))
                 if not query and not html_body:
                     return {"error": "Must provide either 'query' or 'html'"}
-                async with bp:
+                if html_body:
                     nodes = await bp.mining.mine_paa(page_or_html=html_body, query=query, max_depth=depth)
-                    raw_nodes = [n.model_dump() if hasattr(n, "model_dump") else n for n in nodes]
-                    return {
-                        "status": "success",
-                        "query": query,
-                        "count": len(raw_nodes),
-                        "nodes": raw_nodes,
-                    }
+                else:
+                    bp = await self._ensure_session()
+                    nodes = await bp.mining.mine_paa(page_or_html=None, query=query, max_depth=depth)
+                raw_nodes = [n.model_dump() if hasattr(n, "model_dump") else n for n in nodes]
+                return {
+                    "status": "success",
+                    "query": query,
+                    "count": len(raw_nodes),
+                    "nodes": raw_nodes,
+                }
 
             elif tool_name == "check_cannibalization":
                 query_a = arguments.get("query_a")
@@ -1215,6 +1369,119 @@ class McpToolDispatcher:
                 return {
                     "status": "success",
                     "result": auth_res.model_dump(),
+                }
+
+            elif tool_name == "gmaps_search_and_enrich":
+                query = arguments.get("query")
+                if not query:
+                    return {"error": "Missing required argument 'query'"}
+                from behavioral_playwright.integrations.google_maps import GoogleMapsActor
+                from behavioral_playwright.models.google_maps_dtos import GoogleMapsSearchInput
+
+                actor = GoogleMapsActor()
+                cfg = GoogleMapsSearchInput(
+                    query=str(query),
+                    max_results=int(arguments.get("max_results", 20)),
+                    enrich_websites=bool(arguments.get("enrich_websites", True)),
+                    headless=bool(arguments.get("headless", True)),
+                )
+                result = await actor.search_and_enrich(cfg)
+                return {
+                    "status": "success",
+                    "result": result.model_dump(mode="json"),
+                }
+
+            elif tool_name == "meta_spy_ads":
+                query = arguments.get("query")
+                if not query:
+                    return {"error": "Missing required argument 'query'"}
+                country = str(arguments.get("country", "BD"))
+                max_ads = int(arguments.get("max_ads", 20))
+                scroll_steps = int(arguments.get("scroll_steps", 3))
+
+                from behavioral_playwright.integrations.meta_ad_spy import MetaAdLibrarySpyClient
+                spy_client = MetaAdLibrarySpyClient()
+                try:
+                    report = await spy_client.spy_ads(
+                        query=query,
+                        country=country,
+                        max_ads=max_ads,
+                        scroll_steps=scroll_steps,
+                    )
+                    return {
+                        "status": "success",
+                        "report": report.model_dump(mode="json"),
+                    }
+                finally:
+                    await spy_client.close()
+
+            elif tool_name == "audit_capi_gtm":
+                url = arguments.get("url")
+                if not url:
+                    return {"error": "Missing required argument 'url'"}
+
+                from behavioral_playwright.integrations.capi_gtm_auditor import DeepCapiGtmAuditorClient
+                auditor_client = DeepCapiGtmAuditorClient()
+                try:
+                    report = await auditor_client.audit_website(target_website=url)
+                    return {
+                        "status": "success",
+                        "report": report.model_dump(mode="json"),
+                    }
+                finally:
+                    await auditor_client.close()
+
+            elif tool_name == "audit_consent_mode":
+                url = arguments.get("url")
+                if not url:
+                    return {"error": "Missing required argument 'url'"}
+
+                from behavioral_playwright.integrations.consent_mode_auditor import DeepConsentModeAuditorClient
+                consent_auditor = DeepConsentModeAuditorClient()
+                try:
+                    report = await consent_auditor.audit_website(target_url=url)
+                    return {
+                        "status": "success",
+                        "report": report.model_dump(mode="json"),
+                    }
+                finally:
+                    await consent_auditor.close()
+
+            elif tool_name == "verify_checkout_funnel":
+                url = arguments.get("url")
+                if not url:
+                    return {"error": "Missing required argument 'url'"}
+
+                from behavioral_playwright.integrations.checkout_funnel_verifier import DeepCheckoutFunnelVerifierClient
+                verifier_client = DeepCheckoutFunnelVerifierClient()
+                try:
+                    report = await verifier_client.verify_funnel(target_url=url)
+                    return {
+                        "status": "success",
+                        "report": report.model_dump(mode="json"),
+                    }
+                finally:
+                    await verifier_client.close()
+
+            elif tool_name == "generate_executive_pitch":
+                url = arguments.get("url")
+                if not url:
+                    return {"error": "Missing required argument 'url'"}
+
+                from decimal import Decimal
+                from behavioral_playwright.integrations.pitch_fix_generator import DeepExecutivePitchAndFixClient
+                pitch_client = DeepExecutivePitchAndFixClient()
+                budget_num = arguments.get("monthly_budget", 100000)
+                budget = Decimal(str(budget_num))
+                currency = arguments.get("currency", "BDT")
+                report = await pitch_client.generate_executive_audit(
+                    target_website=url,
+                    monthly_budget=budget,
+                    currency=currency,
+                )
+                return {
+                    "status": "success",
+                    "report": report.model_dump(mode="json"),
                 }
 
             elif tool_name == "execute_workflow":
@@ -1441,7 +1708,7 @@ class McpToolDispatcher:
                 structured_data: Dict[str, Any] = {}
 
                 try:
-                    text_content = await extractor.extract_text(html)
+                    text_content = await extractor.extract_text(html, selector="body")
                 except Exception as exc:
                     logger.debug("extract_text error: %s", exc)
 
@@ -1507,7 +1774,6 @@ class McpToolDispatcher:
                 webhook_url = arguments.get("webhook_url") or arguments.get("url") or "http://127.0.0.1:8080/webhook"
                 payload = arguments.get("payload", {})
                 timeout = float(arguments.get("timeout", 10.0))
-                import asyncio
                 loop = asyncio.get_running_loop()
                 try:
                     delivered = await loop.run_in_executor(

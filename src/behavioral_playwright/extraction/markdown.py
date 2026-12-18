@@ -139,10 +139,12 @@ class _DistillerHTMLParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if self._skip_depth > 0:
-            self._skip_depth -= 1
+            if t not in self._VOID_TAGS:
+                self._skip_depth -= 1
             return
         if self._honeypot_depth > 0:
-            self._honeypot_depth -= 1
+            if t not in self._VOID_TAGS:
+                self._honeypot_depth -= 1
             return
 
         was_boilerplate = self._boilerplate_depth > 0
@@ -175,12 +177,13 @@ class _DistillerHTMLParser(HTMLParser):
         if t in ("h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "div", "section", "article", "main", "nav", "footer", "aside", "header"):
             self._flush_block(is_boilerplate=was_boilerplate)
 
-    def _flush_block(self, is_boilerplate: bool = False) -> None:
+    def _flush_block(self, is_boilerplate: Optional[bool] = None) -> None:
+        effective_bp = (self._boilerplate_depth > 0) if is_boilerplate is None else is_boilerplate
         text = " ".join(self._cur_buf).strip()
         if text:
             block = f"{self._cur_prefix}{text}"
             self.raw_blocks.append(block)
-            if not is_boilerplate and (self._cur_prefix.startswith("#") or len(text) >= 12):
+            if not effective_bp and (self._cur_prefix.startswith("#") or len(text) >= 12):
                 self.fit_blocks.append(block)
         self._cur_buf = []
         self._cur_prefix = ""

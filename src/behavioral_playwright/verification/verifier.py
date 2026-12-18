@@ -48,13 +48,15 @@ class StateVerifier:
             try:
                 if hasattr(self.page.raw_page, "locator"):
                     loc = self.page.raw_page.locator(expected_element_selector)
+                    element_visible = True
                     try:
                         await loc.wait_for(state="visible", timeout=2000)
                     except Exception:
+                        element_visible = False
                         verification_passed = False
                         issues.append(f"Expected element '{expected_element_selector}' was not visible.")
 
-                    if verification_passed and expected_text:
+                    if element_visible and expected_text:
                         actual_text = await loc.inner_text()
                         if expected_text not in actual_text:
                             verification_passed = False

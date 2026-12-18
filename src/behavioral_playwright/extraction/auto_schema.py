@@ -117,10 +117,16 @@ class _FlatDOMParser(HTMLParser):
                         self.json_ld_blocks.extend(x for x in parsed if isinstance(x, dict))
                 except Exception:
                     _ = "ignored_malformed_json_ld"
+        if tag_l in self._VOID_TAGS:
+            return
         if self._stack:
-            popped = self._stack.pop()
-            if popped.text:
-                self._last_closed_text = popped.text
+            for idx in range(len(self._stack) - 1, -1, -1):
+                if self._stack[idx].tag == tag_l:
+                    for popped in reversed(self._stack[idx:]):
+                        if popped.text:
+                            self._last_closed_text = popped.text
+                    del self._stack[idx:]
+                    return
 
 
 class AdaptiveSchemaSynthesizer:

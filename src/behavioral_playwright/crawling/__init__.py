@@ -1,9 +1,15 @@
 """Veil Crawling Subsystem."""
 
-from behavioral_playwright.crawling.clearance_bridge import BrowserClearanceBridge, ClearanceLease
+from behavioral_playwright.crawling.clearance_bridge import (
+    BrowserClearanceBridge,
+    ChallengeHandoffHook,
+    ChallengeHandoffResult,
+    ClearanceLease,
+    HandoffTicket,
+)
 from behavioral_playwright.crawling.dedup import SimHashDeduplicator, canonicalize_url, compute_simhash_64, hamming_distance_64
 from behavioral_playwright.crawling.delta_store import DeltaCrawlStore, DeltaEvaluation
-from behavioral_playwright.crawling.frontier import HostPolitenessController, PriorityCrawlFrontier
+from behavioral_playwright.crawling.frontier import FrontierItem, HostPolitenessController, PriorityCrawlFrontier
 from behavioral_playwright.crawling.mapper import MappedUrl, SiteMapper
 from behavioral_playwright.crawling.pagination import PaginationPlan, UniversalPaginationEngine
 from behavioral_playwright.crawling.world_class_engine import WorldClassCrawlerEngine
@@ -64,7 +70,11 @@ __all__ = [
     "CheckpointStore",
     "Crawler",
     "BrowserClearanceBridge",
+    "ChallengeHandoffHook",
+    "ChallengeHandoffResult",
     "ClearanceLease",
+    "HandoffTicket",
+    "FrontierItem",
     "SimHashDeduplicator",
     "canonicalize_url",
     "compute_simhash_64",

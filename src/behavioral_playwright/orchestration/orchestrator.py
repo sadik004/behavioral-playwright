@@ -125,7 +125,7 @@ class WorkflowOrchestrator:
 
                 # 2. Human-In-The-Loop approval gate
                 ticket = None
-                if self.approval_manager.needs_approval(step):
+                if self.approval_manager.needs_approval(step) or step.action_type in workflow.require_approval_for:
                     ticket = self.approval_manager.get_ticket_for_step(workflow.workflow_id, step.step_id)
                     if ticket is None:
                         ticket = self.approval_manager.create_ticket(workflow.workflow_id, step)
@@ -183,8 +183,14 @@ class WorkflowOrchestrator:
                             raise
 
                         cat = classify_failure(exc)
-                        if is_recoverable_via_restart(cat) and loop_protector.recovery_count < workflow.max_recovery_budget:
+                        if (
+                            attempts < max_step_attempts
+                            and is_recoverable_via_restart(cat)
+                            and loop_protector.recovery_count < workflow.max_recovery_budget
+                        ):
                             loop_protector.record_recovery()
+                            if state.status == WorkflowStatus.REVERIFYING:
+                                state.transition_to(WorkflowStatus.RUNNING, "Resetting reverifying state before recovery", step_id=step.step_id)
                             state.transition_to(WorkflowStatus.RECOVERING, f"Recovering from failure {cat.value}: {exc}", step_id=step.step_id)
                             
                             # Invoke Phase 6 RecoveryManager
@@ -235,6 +241,8 @@ class WorkflowOrchestrator:
                     state.transition_to(WorkflowStatus.RUNNING, f"Step '{step.step_id}' verified", step_id=step.step_id)
                 else:
                     verif_ev = None
+                    if state.status == WorkflowStatus.REVERIFYING:
+                        state.transition_to(WorkflowStatus.RUNNING, f"Step '{step.step_id}' completed post-recovery", step_id=step.step_id)
 
                 # Provenance: VERIFIED
                 provenance.record_phase(

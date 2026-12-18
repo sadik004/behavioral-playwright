@@ -83,7 +83,7 @@ class AutonomousChallengeSolver:
             target_y = box["y"] + (box["height"] * 0.5)
 
             # Saccadic eye-tracking pre-pause
-            await cognitive_reading_pause(min_seconds=0.6, max_seconds=1.2)
+            await cognitive_reading_pause(min_ms=600.0, max_ms=1200.0)
 
             # Move mouse with neuromuscular trajectory
             await self.facade.kinematics.human_click_coords(

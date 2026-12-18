@@ -47,8 +47,7 @@ class KeystrokeCadenceEngine:
         elif self._rng is not None:
             r = self._rng
         else:
-            r = random.Random()
-            r.setstate(random.getstate())
+            r = random
         events: List[Dict[str, Any]] = []
         current_time_ms = 0
         for idx, char in enumerate(text):

@@ -123,7 +123,13 @@ class DOMExtractor:
         elif etype == "html":
             return await self.extract_html(html_or_page, selector=selector or "body")
         elif etype == "cards":
-            return await self.extract_cards(html_or_page, card_selector=selector or ".card", **kwargs)
+            card_schema = kwargs.pop("schema", None)
+            return await self.extract_cards(
+                html_or_page,
+                item_selector=selector or ".card",
+                schema=card_schema or {},
+                **kwargs,
+            )
         elif etype == "images":
             return await self.extract_images(html_or_page, container_selector=selector)
         else:
@@ -691,7 +697,7 @@ class DOMExtractor:
         self,
         page: Any,
         item_selector: str,
-        schema: Dict[str, str],
+        schema: Optional[Dict[str, str]] = None,
         container_selector: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if not item_selector or not item_selector.strip():
@@ -737,7 +743,7 @@ class DOMExtractor:
                     if (!root) return { __bp_error: "CONTAINER_NOT_FOUND", selector: args.container };
                 }
                 const cards = Array.from(root.querySelectorAll(args.itemSel));
-                const schema = args.schema;
+                const schema = args.schema || {};
                 return cards.map(c => {
                     const row = {};
                     for (const [key, subSel] of Object.entries(schema)) {
@@ -754,7 +760,7 @@ class DOMExtractor:
                 });
             }
             """
-            raw_data = await raw_page.evaluate(script, {"container": container_selector, "itemSel": item_selector, "schema": schema})
+            raw_data = await raw_page.evaluate(script, {"container": container_selector, "itemSel": item_selector, "schema": schema or {}})
             if isinstance(raw_data, dict) and raw_data.get("__bp_error") == "CONTAINER_NOT_FOUND":
                 raise ExtractionError(f"Container element not found for selector: '{container_selector}'")
             return raw_data if isinstance(raw_data, list) else []

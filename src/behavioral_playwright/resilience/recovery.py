@@ -46,7 +46,7 @@ class RecoveryManager:
         self.state: RecoveryState = RecoveryState.HEALTHY
         self.recovery_history: List[RecoveryRecord] = []
         self._recovery_lock = asyncio.Lock()
-        self._last_recovery_time: float = 0.0
+        self._last_recovery_time: Optional[float] = None
 
     async def execute_recovery(
         self,
@@ -92,7 +92,11 @@ class RecoveryManager:
         # 2. Coordinated Single-Flight Lock: Prevent concurrent recovery storms
         async with self._recovery_lock:
             # If a sibling task just recovered within the last 500ms and the page is currently verified healthy, reuse it
-            if (self._clock_fn() - self._last_recovery_time < 0.50) and await self._verify_live_page(page_session.raw_page):
+            if (
+                self._last_recovery_time is not None
+                and (self._clock_fn() - self._last_recovery_time < 0.50)
+                and await self._verify_live_page(page_session.raw_page)
+            ):
                 logger.info(f"[RecoveryManager:{self.session_id}] Reusing recently verified recovered session.")
                 self.state = RecoveryState.RECOVERED
                 return True
@@ -116,6 +120,7 @@ class RecoveryManager:
                         logger.debug("Could not determine last_url from state_tracker: %s", exc)
 
                     # Request provider to dispense a fresh page
+                    old_raw_page = getattr(page_session, "raw_page", None)
                     new_raw_page = await page_session.provider.new_page()
 
                     # 5. Invalidate and re-bind new raw page to controllers
@@ -126,6 +131,18 @@ class RecoveryManager:
                         page_session.keyboard.page = new_raw_page
                     if hasattr(page_session, "scroll"):
                         page_session.scroll.page = new_raw_page
+
+                    if old_raw_page is not None and old_raw_page is not new_raw_page:
+                        try:
+                            already_closed = (
+                                hasattr(old_raw_page, "is_closed")
+                                and callable(old_raw_page.is_closed)
+                                and old_raw_page.is_closed()
+                            )
+                            if not already_closed and hasattr(old_raw_page, "close") and callable(old_raw_page.close):
+                                await old_raw_page.close()
+                        except Exception as close_exc:
+                            logger.debug(f"[RecoveryManager:{self.session_id}] Old page close skipped: {close_exc}")
 
                     # Optionally restore the previous URL if requested and valid
                     if restore_url and last_url and last_url.startswith(("http://", "https://", "data:")):
@@ -141,6 +158,8 @@ class RecoveryManager:
                     verif_passed, verif_details = await self._verify_page_integrity(new_raw_page)
 
                     if verif_passed:
+                        if hasattr(page_session, "circuit_breaker"):
+                            page_session.circuit_breaker.reset()
                         self.state = RecoveryState.RECOVERED
                         self._last_recovery_time = self._clock_fn()
                         elapsed = (self._clock_fn() - start_time) * 1000.0
@@ -187,9 +206,6 @@ class RecoveryManager:
             # 1. Clear selector memory if present
             if hasattr(page_session, "resolver") and hasattr(page_session.resolver, "memory"):
                 page_session.resolver.memory.clear()
-            # 2. Reset circuit breaker failure count on successful coordinated recovery pass
-            if hasattr(page_session, "circuit_breaker"):
-                page_session.circuit_breaker.reset()
         except Exception as exc:
             logger.debug(f"Error during state invalidation: {exc}")
 

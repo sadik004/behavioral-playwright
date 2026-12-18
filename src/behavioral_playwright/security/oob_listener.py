@@ -6,6 +6,7 @@ and Out-of-band GraphQL callback verification.
 """
 
 from typing import Protocol, runtime_checkable, Dict, Any, List, Optional
+from collections import deque
 from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
 import asyncio
@@ -157,11 +158,11 @@ class InteractshOOBProvider:
             public_exponent=65537,
             key_size=2048
         )
-        pub_der = self._private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.DER,
+        pub_pem = self._private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo
         )
-        self._public_key_pem = base64.b64encode(pub_der).decode("ascii")
+        self._public_key_pem = base64.b64encode(pub_pem).decode("ascii")
 
         self.secret_key = str(uuid.uuid4())
         self.correlation_id = "".join(random.choices(string.ascii_lowercase + string.digits, k=20))
@@ -213,17 +214,47 @@ class InteractshOOBProvider:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code != 200:
                     return []
-                data = resp.json()
-                raw_list = data.get("data", [])
+                data = resp.json() or {}
+                raw_list = data.get("data") or []
+                aes_key: Optional[bytes] = None
+                enc_aes_key = data.get("aes_key")
+                if enc_aes_key and self._private_key is not None and CRYPTOGRAPHY_AVAILABLE:
+                    try:
+                        aes_key = self._private_key.decrypt(
+                            base64.b64decode(enc_aes_key),
+                            padding.OAEP(
+                                mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                                algorithm=hashes.SHA256(),
+                                label=None,
+                            ),
+                        )
+                    except Exception as dec_err:
+                        logger.debug(f"Interactsh AES key decryption failed: {dec_err}")
+
                 results: List[OOBInteractionDTO] = []
                 for item in raw_list:
-                    # In standard interactsh, raw interactions are decrypted via client private key
+                    parsed_item: Optional[Dict[str, Any]] = None
+                    if isinstance(item, dict):
+                        parsed_item = item
+                    elif isinstance(item, str) and aes_key is not None and CRYPTOGRAPHY_AVAILABLE:
+                        try:
+                            raw_bytes = base64.b64decode(item)
+                            iv, ciphertext = raw_bytes[:16], raw_bytes[16:]
+                            decryptor = Cipher(algorithms.AES(aes_key), modes.CFB(iv)).decryptor()
+                            plaintext = decryptor.update(ciphertext) + decryptor.finalize()
+                            decoded = json.loads(plaintext.decode("utf-8"))
+                            if isinstance(decoded, dict):
+                                parsed_item = decoded
+                        except Exception as item_err:
+                            logger.debug(f"Interactsh item decryption skipped: {item_err}")
+                    if parsed_item is None:
+                        continue
                     results.append(OOBInteractionDTO(
-                        protocol=item.get("protocol", "http"),
-                        unique_id=item.get("unique-id", self.correlation_id),
-                        remote_address=item.get("remote-address", "0.0.0.0"),
-                        raw_request=item.get("raw-request", ""),
-                        raw_data=item
+                        protocol=parsed_item.get("protocol", "http"),
+                        unique_id=parsed_item.get("unique-id", self.correlation_id),
+                        remote_address=parsed_item.get("remote-address", "0.0.0.0"),
+                        raw_request=parsed_item.get("raw-request", ""),
+                        raw_data=parsed_item
                     ))
                 return results
         except Exception as e:
@@ -248,6 +279,7 @@ class MasterOOBClient:
             self.provider = InteractshOOBProvider()
 
         self._active_markers: Dict[str, Dict[str, Any]] = {}
+        self._buffered_events: deque[OOBInteractionDTO] = deque(maxlen=1000)
 
     @property
     def base_domain(self) -> str:
@@ -274,6 +306,10 @@ class MasterOOBClient:
         self._active_markers[marker] = info
         return info
 
+    @staticmethod
+    def _matches_marker(ev: OOBInteractionDTO, marker: str) -> bool:
+        return marker in ev.unique_id or marker in ev.raw_request or marker in ev.remote_address
+
     async def wait_for_interaction(
         self,
         marker: str,
@@ -284,15 +320,26 @@ class MasterOOBClient:
         Waits asynchronously until an interaction matching the marker is detected,
         or until the timeout expires.
         """
+        for idx, buffered in enumerate(self._buffered_events):
+            if self._matches_marker(buffered, marker):
+                del self._buffered_events[idx]
+                return buffered
+
         end_time = asyncio.get_running_loop().time() + timeout_seconds
         while asyncio.get_running_loop().time() < end_time:
             events = await self.provider.poll_interactions()
+            matched: Optional[OOBInteractionDTO] = None
             for ev in events:
-                if marker in ev.unique_id or marker in ev.raw_request or marker in ev.remote_address:
-                    return ev
+                if matched is None and self._matches_marker(ev, marker):
+                    matched = ev
+                else:
+                    self._buffered_events.append(ev)
+            if matched is not None:
+                return matched
             await asyncio.sleep(poll_interval)
         return None
 
     async def close(self) -> None:
         await self.provider.close()
         self._active_markers.clear()
+        self._buffered_events.clear()

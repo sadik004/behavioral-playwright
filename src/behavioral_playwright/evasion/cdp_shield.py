@@ -141,12 +141,12 @@ class CDPEvasionShield:
             try {{
                 const filterCDPStack = (stack) => {{
                     if (typeof stack !== 'string') return stack;
-                    return stack.split('\n')
+                    return stack.split('\\n')
                         .filter(line => !line.includes('__playwright_evaluation_script__') &&
                                         !line.includes('__puppeteer_evaluation_script__') &&
                                         !line.includes('eval at <anonymous>') &&
                                         !line.includes('Runtime.enable'))
-                        .join('\n');
+                        .join('\\n');
                 }};
 
                 const stackDesc = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');

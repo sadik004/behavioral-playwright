@@ -60,11 +60,7 @@ class PlaywrightProvider(BrowserProvider):
 
             user_data_dir = self.config.user_data_dir
             if not user_data_dir:
-                self._temp_dir = os.path.join(
-                    tempfile.gettempdir(),
-                    f"bpw_profile_{int(time.time() * 1000)}"
-                )
-                os.makedirs(self._temp_dir, exist_ok=True)
+                self._temp_dir = tempfile.mkdtemp(prefix="bpw_profile_")
                 user_data_dir = self._temp_dir
 
             args = list(self.config.args)
@@ -153,18 +149,61 @@ class PlaywrightProvider(BrowserProvider):
     async def close(self) -> None:
         try:
             if self._context:
-                await self._context.close()
+                try:
+                    await self._context.close()
+                except Exception as e:
+                    logger.warning(f"[Provider] Error closing Playwright context: {e}")
+            if self._browser:
+                try:
+                    await self._browser.close()
+                except Exception as e:
+                    logger.warning(f"[Provider] Error closing Playwright browser: {e}")
             if self._playwright:
-                await self._playwright.stop()
+                try:
+                    await self._playwright.stop()
+                except Exception as e:
+                    logger.warning(f"[Provider] Error stopping Playwright: {e}")
             if self._temp_dir and os.path.exists(self._temp_dir):
-                shutil.rmtree(self._temp_dir, ignore_errors=True)
+                try:
+                    shutil.rmtree(self._temp_dir, ignore_errors=True)
+                except Exception as e:
+                    logger.warning(f"[Provider] Error removing temp dir {self._temp_dir}: {e}")
             logger.info("[Provider] Playwright browser context closed.")
-        except Exception as e:
-            logger.warning(f"[Provider] Error during Playwright shutdown: {e}")
         finally:
             self._context = None
+            self._browser = None
             self._playwright = None
             self._current_page = None
+            self._temp_dir = None
+
+    async def new_context(
+        self,
+        allow_media: Optional[bool] = None,
+        **context_kwargs: Any,
+    ) -> BrowserContext:
+        media_allowed = self.config.allow_media if allow_media is None else allow_media
+        if self._browser and self._browser.is_connected():
+            ctx = await self._browser.new_context(**context_kwargs)
+            await self._setup_route_interception(ctx, allow_media=media_allowed)
+            return ctx
+
+        ctx_browser = getattr(self._context, "browser", None) if self._context is not None else None
+        if ctx_browser is not None and ctx_browser.is_connected():
+            ctx = await ctx_browser.new_context(**context_kwargs)
+            await self._setup_route_interception(ctx, allow_media=media_allowed)
+            return ctx
+
+        if self._playwright is not None:
+            self._browser = await self._playwright.chromium.launch(
+                headless=self.config.headless,
+                args=list(self.config.args),
+                slow_mo=self.config.slow_mo,
+            )
+            ctx = await self._browser.new_context(**context_kwargs)
+            await self._setup_route_interception(ctx, allow_media=media_allowed)
+            return ctx
+
+        raise BrowserProviderError("Browser is not initialized to create a new context.")
 
     async def new_page(self) -> Page:
         if not self._context:
@@ -178,10 +217,10 @@ class PlaywrightProvider(BrowserProvider):
             raise BrowserProviderError("No active page available. Call launch() or new_page().")
         return self._current_page
 
-    async def goto(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: Optional[int] = None) -> None:
+    async def goto(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: Optional[int] = None) -> Any:
         to = timeout_ms if timeout_ms is not None else self.config.timeout_ms
         try:
-            await self.page.goto(url, wait_until=wait_until, timeout=to)
+            return await self.page.goto(url, wait_until=wait_until, timeout=to)
         except Exception as e:
             raise NavigationError(f"Failed to navigate to '{url}': {e}") from e
 
@@ -231,9 +270,13 @@ class PlaywrightProvider(BrowserProvider):
 
         media_allowed = self.config.allow_media if allow_media is None else allow_media
 
-        if self._browser and self._browser.is_connected():
-            ctx = await self._browser.new_context(**context_kwargs)
-            await self._setup_route_interception(ctx, allow_media=media_allowed)
+        can_spawn_browser = bool(
+            (self._browser and self._browser.is_connected())
+            or (self._context is not None and getattr(self._context, "browser", None) is not None and self._context.browser.is_connected())
+            or self._playwright is not None
+        )
+        if context_kwargs or can_spawn_browser:
+            ctx = await self.new_context(allow_media=media_allowed, **context_kwargs)
             try:
                 yield ctx
             finally:

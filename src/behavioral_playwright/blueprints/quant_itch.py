@@ -27,7 +27,15 @@ class QuantPiTAndITCHBlueprint:
         sym = symbol or ticker_or_symbol
         p_epoch = period_of_report_epoch if period_of_report_epoch is not None else (period_end_ts or 1700000000)
         s_epoch = sec_dissemination_epoch if sec_dissemination_epoch is not None else (filing_acceptance_ts or 1700003600)
-        res = self.aligner.align_filing(sym, cik, p_epoch, s_epoch, metrics or {})
+        res = self.aligner.align_filing_metadata(
+            {
+                "symbol": sym,
+                "cik": cik,
+                "period_of_report_epoch": int(p_epoch),
+                "sec_dissemination_epoch": int(s_epoch),
+                "metrics": metrics or {},
+            }
+        )
         res["event_timestamp"] = int(p_epoch)
         return res
 

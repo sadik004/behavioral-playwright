@@ -97,7 +97,20 @@ class VirtualHardwareSynthesizer:
                             if (real && real.length > 0) return real;
                         }}
                     }} catch (e) {{}}
-                    return fakeDevices.map(d => Object.assign(Object.create(MediaDeviceInfo.prototype || Object.prototype), d));
+                    const proto = (typeof MediaDeviceInfo !== 'undefined' && MediaDeviceInfo.prototype)
+                        ? MediaDeviceInfo.prototype
+                        : Object.prototype;
+                    return fakeDevices.map(d => {{
+                        const obj = Object.create(proto);
+                        Object.defineProperties(obj, {{
+                            deviceId: {{ value: d.deviceId, enumerable: true }},
+                            kind: {{ value: d.kind, enumerable: true }},
+                            label: {{ value: d.label, enumerable: true }},
+                            groupId: {{ value: d.groupId, enumerable: true }},
+                            toJSON: {{ value: function() {{ return d; }}, enumerable: false }}
+                        }});
+                        return obj;
+                    }});
                 }};
 
                 if (!navigator.mediaDevices.getUserMedia) {{

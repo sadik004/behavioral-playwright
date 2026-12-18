@@ -1,5 +1,6 @@
 """High-level PageSession and BrowserSession abstractions."""
 
+import json
 import uuid
 from types import TracebackType
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Type, TypeVar
@@ -44,6 +45,7 @@ class PageSession:
         self.raw_page = raw_page
         self.provider = provider
         self.config = config
+        self.active_proxy: Optional[str] = None
 
         # PowerPlay Mathematical & Biometric Engines
         from behavioral_playwright.powerplay.biomechanics import BiomechanicalTremorEngine
@@ -84,11 +86,12 @@ class PageSession:
 
         # 2. Execute underlying navigation directly on this page instance
         to = timeout_ms if timeout_ms is not None else self.config.browser.timeout_ms
+        nav_response: Any = None
         try:
             if hasattr(self.raw_page, "goto") and callable(self.raw_page.goto):
-                await self.raw_page.goto(url, wait_until=wait_until, timeout=to, **kwargs)
+                nav_response = await self.raw_page.goto(url, wait_until=wait_until, timeout=to, **kwargs)
             else:
-                await self.provider.goto(url, wait_until=wait_until, timeout_ms=to)
+                nav_response = await self.provider.goto(url, wait_until=wait_until, timeout_ms=to)
         except Exception as e:
             if isinstance(e, NavigationError):
                 raise
@@ -107,6 +110,7 @@ class PageSession:
                         self.loop_detector.record_navigation(url, is_challenge=True)
             except Exception as exc:
                 logger.debug(f"Dynamic DOM audit skipped/failed for {url}: {exc}")
+        return nav_response
 
     async def get_title(self) -> str:
         """Returns active page title."""
@@ -320,6 +324,92 @@ class PageSession:
             raise ValueError("Must provide either a WorkflowDefinition or a goal string.")
 
         return await orchestrator.execute_workflow(workflow, session=self)
+
+    async def rotate_proxy_context(
+        self,
+        new_proxy_url: str,
+        *,
+        transfer_cookies: bool = True,
+        transfer_storage: bool = True,
+        context_factory: Optional[Callable[[str], Coroutine[Any, Any, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Swaps to a fresh proxy-bound BrowserContext while transferring cookies and localStorage."""
+        old_page = self.raw_page
+        old_ctx = getattr(old_page, "context", None)
+
+        saved_cookies: List[Dict[str, Any]] = []
+        if transfer_cookies and old_ctx is not None and callable(getattr(old_ctx, "cookies", None)):
+            try:
+                saved_cookies = list(await old_ctx.cookies())
+            except Exception as exc:
+                logger.debug(f"Cookie snapshot failed during proxy rotation: {exc}")
+
+        saved_storage: Dict[str, str] = {}
+        if transfer_storage:
+            try:
+                res = await self.evaluate("() => Object.assign({}, window.localStorage)")
+                if isinstance(res, dict):
+                    saved_storage = {str(k): str(v) for k, v in res.items()}
+            except Exception as exc:
+                logger.debug(f"localStorage snapshot failed during proxy rotation: {exc}")
+
+        old_url = ""
+        try:
+            old_url = await self.get_url()
+        except Exception as exc:
+            logger.debug(f"URL snapshot failed during proxy rotation: {exc}")
+
+        if context_factory is not None:
+            new_ctx = await context_factory(new_proxy_url)
+        elif old_ctx is not None and callable(getattr(getattr(old_ctx, "browser", None), "new_context", None)):
+            new_ctx = await old_ctx.browser.new_context(proxy={"server": new_proxy_url})
+        elif callable(getattr(self.provider, "new_context", None)):
+            new_ctx = await self.provider.new_context(proxy={"server": new_proxy_url})
+        else:
+            return {
+                "swapped": False,
+                "proxy_url": new_proxy_url,
+                "cookies_transferred": 0,
+                "storage_keys_transferred": 0,
+                "reason": "no_context_factory_available",
+            }
+
+        if transfer_cookies and saved_cookies and callable(getattr(new_ctx, "add_cookies", None)):
+            await new_ctx.add_cookies(saved_cookies)
+
+        if transfer_storage and saved_storage and callable(getattr(new_ctx, "add_init_script", None)):
+            payload = json.dumps(saved_storage)
+            await new_ctx.add_init_script(
+                f"(() => {{ const data = {payload}; for (const [k, v] of Object.entries(data)) {{ try {{ window.localStorage.setItem(k, v); }} catch (_) {{}} }} }})();"
+            )
+
+        new_raw_page = await new_ctx.new_page()
+
+        if old_page is not None and callable(getattr(old_page, "close", None)):
+            try:
+                await old_page.close()
+            except Exception as exc:
+                logger.debug(f"Old page close failed during proxy rotation: {exc}")
+
+        if old_ctx is not None and callable(getattr(old_ctx, "close", None)):
+            try:
+                await old_ctx.close()
+            except Exception as exc:
+                logger.debug(f"Old context close failed during proxy rotation: {exc}")
+
+        self.raw_page = new_raw_page
+        self.active_proxy = new_proxy_url
+        self.mouse = MouseController(new_raw_page, biomechanics=self.biomechanics, vision_guard=self.vision_guard)
+        self.keyboard = KeyboardController(new_raw_page, keystrokes=self.keystrokes)
+        self.scroll = ScrollController(new_raw_page)
+
+        return {
+            "swapped": True,
+            "proxy_url": new_proxy_url,
+            "cookies_transferred": len(saved_cookies),
+            "storage_keys_transferred": len(saved_storage),
+            "previous_url": old_url,
+        }
 
     async def close(self) -> None:
         """Closes this page."""

@@ -107,6 +107,7 @@ class BiomechanicalMousePhysics:
         overshoot_y = y2 + (y2 - y1) * overshoot_factor
 
         # Part 1: Accelerating toward overshoot point with Neuromuscular Inertia
+        steps = max(1, int(steps))
         tremor_prev_x, tremor_prev_y = 0.0, 0.0
         inertia_coefficient = 0.82  # Aligns micro-jitters to model muscle mass damping
 

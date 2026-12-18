@@ -114,7 +114,7 @@ class HierarchicalRAGChunker:
             parts = [headings[lvl] for lvl in sorted(headings.keys())]
             return " > ".join(parts) if parts else "Document"
 
-        def _emit_chunk(cohesion_val: float) -> None:
+        def _emit_chunk(cohesion_val: float, retain_overlap: bool = True) -> None:
             nonlocal cur_paragraphs, cur_tokens
             if not cur_paragraphs:
                 return
@@ -134,7 +134,7 @@ class HierarchicalRAGChunker:
                 )
             )
             # Retain overlap words from the end of the last paragraph if configured
-            if self.overlap_tokens > 0 and cur_paragraphs:
+            if retain_overlap and self.overlap_tokens > 0 and cur_paragraphs:
                 tail_words = re.findall(r"\S+", cur_paragraphs[-1])[-self.overlap_tokens :]
                 overlap_str = " ".join(tail_words)
                 cur_paragraphs = [overlap_str] if overlap_str else []
@@ -150,7 +150,8 @@ class HierarchicalRAGChunker:
                 lvl = len(m_hdr.group(1))
                 hdr_title = m_hdr.group(2).strip()
                 if lvl <= 2 and cur_paragraphs:
-                    _emit_chunk(cohesion_val=1.0)
+                    _emit_chunk(cohesion_val=1.0, retain_overlap=False)
+                    prev_para_text = ""
                 headings[lvl] = hdr_title
                 for deeper in [k for k in headings if k > lvl]:
                     del headings[deeper]
@@ -174,7 +175,8 @@ class HierarchicalRAGChunker:
             prev_para_text = blk
 
         if cur_paragraphs:
-            _emit_chunk(cohesion_val=1.0)
+            _emit_chunk(cohesion_val=1.0, retain_overlap=False)
+            prev_para_text = ""
 
         return chunks
 
@@ -188,7 +190,7 @@ class StreamingCorpusExporter:
         self.csv_path = Path(csv_path) if csv_path else None
         if self.csv_path:
             self.csv_path.parent.mkdir(parents=True, exist_ok=True)
-        self._csv_header_written = False
+        self._csv_header_written = bool(self.csv_path and self.csv_path.exists() and self.csv_path.stat().st_size > 0)
         self.records_written = 0
 
     def append_record(self, record: Dict[str, Any]) -> None:

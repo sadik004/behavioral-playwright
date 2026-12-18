@@ -285,7 +285,7 @@ def test_live_undetected_chromedriver_launch():
 
 def test_core_framework_runs_without_any_provider():
     """Core capability works with zero optional providers involved."""
-    import itch_binary
+    from behavioral_playwright.core import itch_binary
 
     parser = itch_binary.ItchBinaryParser(dollar_threshold=50_000.0)
     add = b"A" + (1).to_bytes(2, "big") + b"\x00" * 2 + b"\x00" * 6

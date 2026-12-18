@@ -22,3 +22,10 @@
 - **2-Strike Rule**: If a test, selector, or command fails twice, immediately halt, perform root-cause analysis (RCA), and re-plan.
 - **Radical Anti-Sycophancy ("জিরো তেলবাজি" পলিসি)**: Deliver objective, mathematically grounded engineering facts. Flattery, emotional theatrics, or agreeing with flawed premises is strictly prohibited.
 - **Mandatory Terminal Verification**: Never declare work complete without executing automated terminal quality gates and confirming exit code 0.
+
+## 3. Web Gemini CDP Lock (Permanent)
+- All Web Gemini communication via `gemini_cdp/gemini_cdp.py` is **permanently locked** to `https://gemini.google.com/app/a13311bb78b6b797`.
+- Never open, navigate to, or send prompts to any other Gemini chat URL.
+
+## 4. Task Output Directory
+- Save all research, scraping, audit, and task outputs inside `e:\behavioral-playwright-main\result\`.

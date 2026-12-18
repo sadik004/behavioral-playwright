@@ -588,3 +588,135 @@ def test_memory_pid_bounds_on_extreme_inputs():
     res_low = pid.compute_correction(200.0)
     assert res_low["correction_intensity_pct"] == 0.0
     assert "SAFE" in res_low["action"]
+
+
+def test_virtual_display_manager_start_stop_live_mocked(monkeypatch):
+    from unittest.mock import MagicMock
+    from behavioral_playwright.powerplay import VirtualDisplayManager
+
+    fake_proc = MagicMock()
+    fake_proc.pid = 42424
+    fake_proc.poll.return_value = None
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/Xvfb" if name == "Xvfb" else None)
+    monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: fake_proc)
+    monkeypatch.setattr("os.path.exists", lambda path: True)
+
+    with VirtualDisplayManager(width=1280, height=720, color_depth=24, display=":98") as mgr:
+        assert mgr.is_running() is True
+        start_res = mgr.start()
+        assert start_res["status"] == "running"
+        assert start_res["execution_mode"] == "LIVE_OS"
+        assert start_res["pid"] == 42424
+        assert start_res["display"] == ":98"
+
+    fake_proc.terminate.assert_called_once()
+    fake_proc.wait.assert_called_once()
+    assert mgr.is_running() is False
+
+
+def test_virtual_display_manager_fallback_when_xvfb_missing(monkeypatch):
+    from behavioral_playwright.powerplay import VirtualDisplayManager
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    mgr = VirtualDisplayManager(width=1920, height=1080, color_depth=24, display=":99")
+    res = mgr.start()
+    assert res["status"] == "ready"
+    assert res["execution_mode"] == "SIMULATION_FALLBACK"
+    assert res["xvfb_binary_detected"] is False
+    assert res["pid"] is None
+    assert mgr.is_running() is False
+    stop_res = mgr.stop()
+    assert stop_res["was_running"] is False
+
+
+def test_os_level_input_bridge_win32_uinput_dma_and_fallback(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from behavioral_playwright.powerplay import OSLevelInputBridge
+
+    # 1. Win32 SendInput path
+    bridge = OSLevelInputBridge()
+    win_mock = MagicMock()
+    win_mock.is_available = True
+    win_mock.send_mouse_input.return_value = True
+    win_mock.send_keystrokes.return_value = True
+    bridge._dma_bridge = None
+    bridge._linux_bridge = None
+    bridge._win_bridge = win_mock
+    monkeypatch.setattr("sys.platform", "win32")
+    click_win = bridge.dispatch_os_mouse_click(100, 200)
+    key_win = bridge.dispatch_os_keystrokes("abc")
+    assert click_win["execution_mode"] == "LIVE_OS"
+    assert click_win["backend"] == "win32"
+    assert key_win["execution_mode"] == "LIVE_OS"
+    assert key_win["backend"] == "win32"
+
+    # 2. Linux /dev/uinput path
+    uinput_mock = MagicMock()
+    uinput_mock.is_available = True
+    uinput_mock.EV_KEY = 0x01
+    uinput_mock.EV_SYN = 0x00
+    uinput_mock.BTN_LEFT = 0x110
+    uinput_mock.generate_kernel_mouse_move_bytes.return_value = b"\x01" * 24
+    uinput_mock.serialize_linux_input_event.return_value = b"\x02" * 24
+    uinput_mock.generate_kernel_key_events_bytes.return_value = b"\x03" * 48
+    uinput_mock.write_events.return_value = True
+    bridge._win_bridge = None
+    bridge._linux_bridge = uinput_mock
+    monkeypatch.setattr("sys.platform", "linux")
+    click_lin = bridge.dispatch_os_mouse_click(10, 20)
+    key_lin = bridge.dispatch_os_keystrokes("hi")
+    assert click_lin["execution_mode"] == "LIVE_OS"
+    assert click_lin["backend"] == "uinput"
+    assert key_lin["execution_mode"] == "LIVE_OS"
+    assert key_lin["backend"] == "uinput"
+
+    # 3. DMA bridge path
+    dma_dev = tmp_path / "pcie_dma0"
+    dma_mock = MagicMock()
+    dma_mock.is_connected = True
+    dma_mock.dma_device_path = str(dma_dev)
+    dma_mock.serialize_hid_packet.return_value = b"\x01\x05\x05"
+    bridge._dma_bridge = dma_mock
+    click_dma = bridge.dispatch_os_mouse_click(5, 5)
+    assert click_dma["execution_mode"] == "LIVE_OS"
+    assert click_dma["backend"] == "dma"
+    assert dma_dev.read_bytes() == b"\x01\x05\x05"
+
+    # 4. Fallback path
+    bridge._dma_bridge = None
+    bridge._win_bridge = None
+    bridge._linux_bridge = None
+    click_fb = bridge.dispatch_os_mouse_click(1, 2)
+    key_fb = bridge.dispatch_os_keystrokes("z")
+    assert click_fb["execution_mode"] == "SIMULATION_FALLBACK"
+    assert click_fb["backend"] == "fallback"
+    assert key_fb["execution_mode"] == "SIMULATION_FALLBACK"
+    assert key_fb["backend"] == "fallback"
+
+
+def test_tcp_ttl_mtu_aligner_applies_real_socket_options_and_closes():
+    import socket
+    from unittest.mock import MagicMock
+    from behavioral_playwright.powerplay import TCPTTLMTUAligner
+
+    aligner = TCPTTLMTUAligner(target_ttl=128, target_window=64240, target_mtu=1500, target_mss=1460)
+    # Real OS socket test
+    res = aligner.align_socket_parameters()
+    assert res["status"] == "configured"
+    assert res["socket_ttl"] == 128
+    assert res["window_size"] == 64240
+    assert "IP_TTL" in res["applied_options"]
+
+    # Mocked socket with TCP_MAXSEG raising OSError should not crash and must not close caller socket
+    mock_sock = MagicMock()
+    def _setsockopt(level, optname, value):
+        if hasattr(socket, "TCP_MAXSEG") and level == socket.IPPROTO_TCP and optname == socket.TCP_MAXSEG:
+            raise OSError("TCP_MAXSEG unsupported")
+    mock_sock.setsockopt.side_effect = _setsockopt
+    mock_sock.getsockopt.return_value = 128
+
+    mock_res = aligner.align_socket_parameters(sock=mock_sock)
+    assert mock_res["execution_mode"] == "LIVE_OS"
+    assert "IP_TTL" in mock_res["applied_options"]
+    mock_sock.close.assert_not_called()

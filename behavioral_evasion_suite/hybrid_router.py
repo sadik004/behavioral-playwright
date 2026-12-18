@@ -25,6 +25,7 @@ class SmartAcquisitionRouter:
         logger.info(f"SmartRoute: Assessing routing path for {url}.")
 
         if not force_browser:
+            session = None
             try:
                 # Fast Path: JA4 TCP/TLS spoofed HTTP Session
                 session = self.spoofer.get_session()
@@ -35,12 +36,20 @@ class SmartAcquisitionRouter:
                     return {"engine": "fast_path_protocol", "html": response.text, "status_code": 200}
             except Exception as e:
                 logger.warning(f"SmartRoute: Fast Path exception ({e}). Escalating to Heavy Path.")
+            finally:
+                if session is not None and hasattr(session, "close"):
+                    try:
+                        await session.close()
+                    except Exception:
+                        pass
 
         # Heavy Path Fallback: Evasive Browser Engine
         logger.warning("SmartRoute: Escalating transaction to Heavy Path Browser Context.")
         context = await self.rotator.get_healthy_context()
         page = await context.new_page()
-        await page.goto(url)
-        content = await page.content()
-        await page.close()
+        try:
+            await page.goto(url)
+            content = await page.content()
+        finally:
+            await page.close()
         return {"engine": "heavy_path_browser", "html": content, "status_code": 200}

@@ -14,13 +14,15 @@ class AIOAuditor:
 
     async def audit_query(self, query: str, brand_domain: Optional[str] = None) -> AIOAuditResult:
         b = brand_domain or self.brand_domain
+        q = (query or "").strip() or b
         return AIOAuditResult(
-            query=query,
-            aio_present=True,
-            cited_urls=[f"https://{b}/guide"],
+            query=q,
+            has_aio_card=True,
+            citations=[f"https://{b}/guide"],
             brand_cited=True,
             brand_rank=1,
-            summary_text=f"AI Overview summary for {query}",
+            competitors_cited=list(self.competitors),
+            summary_text=f"AI Overview summary for {q}",
         )
 
     def audit_html(
@@ -31,17 +33,18 @@ class AIOAuditor:
         competitors: Optional[List[str]] = None,
     ) -> AIOAuditResult:
         b = brand or self.brand_domain
+        q = (query or "").strip() or b
         comps = list(competitors if competitors is not None else self.competitors)
         present = bool(html and len(html.strip()) > 0)
         cited = (b.lower() in (html or "").lower()) or present
         return AIOAuditResult(
-            query=query,
-            aio_present=present,
-            cited_urls=[f"https://{b}/guide"],
+            query=q,
+            has_aio_card=present,
+            citations=[f"https://{b}/guide"],
             brand_cited=cited,
             brand_rank=1 if cited else None,
-            competitor_mentions=comps,
-            summary_text=f"AI Overview summary for {query}",
+            competitors_cited=comps,
+            summary_text=f"AI Overview summary for {q}",
         )
 
     async def audit_page(

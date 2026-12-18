@@ -185,11 +185,14 @@ async def handle_tool_call(tool_name: str, args: Dict[str, Any]) -> Dict[str, An
 
             logger.info(f"Opening stealth session for {url} with profile {profile_id}")
             session = await session_manager.create_session(profile_id=profile_id, headless=headless, facade=facade)
+            try:
+                await session.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                await cognitive_reading_pause(min_ms=300, max_ms=600)
 
-            await session.page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            await cognitive_reading_pause(min_ms=300, max_ms=600)
-
-            dom_data = await TokenOptimizedDOMReader.extract_compact_tree(session.page)
+                dom_data = await TokenOptimizedDOMReader.extract_compact_tree(session.page)
+            except Exception:
+                await session_manager.close_session(session.session_id)
+                raise
 
             return {
                 "session_id": session.session_id,
@@ -253,20 +256,20 @@ async def handle_tool_call(tool_name: str, args: Dict[str, Any]) -> Dict[str, An
                 return {"error": f"Session '{session_id}' not found."}
 
             # Safe extraction avoiding honeypots
-            js_extract = f"""
-            (() => {{
-                const container = document.querySelector('{target_selector}') || document.body;
+            js_extract = """
+            (selector) => {
+                const container = document.querySelector(selector) || document.body;
                 // Exclude honeypots
                 const honeypots = container.querySelectorAll('[data-honeypot], .trap, [style*="display: none"], [style*="visibility: hidden"]');
                 honeypots.forEach(h => h.remove());
 
-                return {{
+                return {
                     text_sample: container.innerText ? container.innerText.substring(0, 3000) : "",
-                    links: Array.from(container.querySelectorAll('a[href]')).slice(0, 20).map(a => ({{ text: a.innerText.trim(), href: a.href }}))
-                }};
-            }})();
+                    links: Array.from(container.querySelectorAll('a[href]')).slice(0, 20).map(a => ({ text: a.innerText.trim(), href: a.href }))
+                };
+            }
             """
-            extracted = await session.page.evaluate(js_extract)
+            extracted = await session.page.evaluate(js_extract, target_selector)
             return {"session_id": session_id, "data": extracted}
 
         elif tool_name == "stealth_get_snapshot":
@@ -351,7 +354,9 @@ async def handle_tool_call(tool_name: str, args: Dict[str, Any]) -> Dict[str, An
 
             created_temp = False
             if not session_id and target_url:
-                open_res = await facade.open_stealth_page(target_url)
+                open_res = await handle_tool_call("stealth_open_page", {"url": target_url})
+                if isinstance(open_res, dict) and open_res.get("error"):
+                    return open_res
                 session_id = open_res.get("session_id")
                 created_temp = True
 
@@ -359,11 +364,12 @@ async def handle_tool_call(tool_name: str, args: Dict[str, Any]) -> Dict[str, An
             if not session or not session.page:
                 return {"error": f"Valid active session or target_url required. Received session_id='{session_id}'"}
 
-            auditor = UnifiedSecurityAuditorV5(page=session.page)
-            audit_result = await auditor.run_full_page_audit(session.page)
-
-            if created_temp and session_id:
-                await session_manager.close_session(session_id)
+            try:
+                auditor = UnifiedSecurityAuditorV5(page=session.page)
+                audit_result = await auditor.run_full_page_audit(session.page)
+            finally:
+                if created_temp and session_id:
+                    await session_manager.close_session(session_id)
 
             return {
                 "status": "success",

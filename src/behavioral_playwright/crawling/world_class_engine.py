@@ -184,12 +184,13 @@ class WorldClassCrawlerEngine:
 
         delta: Optional[DeltaEvaluation] = None
         if verdict.passed:
+            headers_lower = {str(k).lower(): v for k, v in headers.items()}
             delta = self.delta_store.evaluate_and_upsert(
                 url=url,
                 fit_markdown=distilled.fit_markdown,
                 structured_data=extracted_schema_data or hydration.get("next_data"),
-                etag=headers.get("ETag"),
-                last_modified=headers.get("Last-Modified"),
+                etag=headers_lower.get("etag"),
+                last_modified=headers_lower.get("last-modified"),
                 http_status=status,
             )
 

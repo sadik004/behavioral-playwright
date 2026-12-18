@@ -94,8 +94,22 @@ class BrowserPoolManager:
                     "Install with: pip install playwright && playwright install"
                 )
 
+            if self._browser:
+                try:
+                    await self._browser.close()
+                except Exception as close_exc:
+                    logger.warning(f"[BrowserPoolManager] Error closing stale browser before re-init: {close_exc}")
+                self._browser = None
+            if self._playwright:
+                try:
+                    await self._playwright.stop()
+                except Exception as stop_exc:
+                    logger.warning(f"[BrowserPoolManager] Error stopping stale playwright before re-init: {stop_exc}")
+                self._playwright = None
+
             try:
-                self._semaphore = asyncio.Semaphore(self.max_concurrency)
+                if self._semaphore is None:
+                    self._semaphore = asyncio.Semaphore(self.max_concurrency)
                 self._playwright = await async_playwright().start()
 
                 args = list(self.config.args)
@@ -121,31 +135,39 @@ class BrowserPoolManager:
                 logger.info("[BrowserPoolManager] Master browser process initialized successfully.")
             except Exception as exc:
                 logger.error(f"[BrowserPoolManager] Failed to initialize master browser: {exc}")
-                try:
-                    if self._browser:
+                if self._browser:
+                    try:
                         await self._browser.close()
-                    if self._playwright:
+                    except Exception as close_exc:
+                        logger.warning(f"[BrowserPoolManager] Error closing browser after failed init: {close_exc}")
+                if self._playwright:
+                    try:
                         await self._playwright.stop()
-                except Exception as close_exc:
-                    logger.warning(f"[BrowserPoolManager] Error cleaning up after failed init: {close_exc}")
-                finally:
-                    self._browser = None
-                    self._playwright = None
-                    self._initialized = False
-                    self._active_contexts = 0
+                    except Exception as stop_exc:
+                        logger.warning(f"[BrowserPoolManager] Error stopping playwright after failed init: {stop_exc}")
+                self._browser = None
+                self._playwright = None
+                self._initialized = False
+                self._active_contexts = 0
                 raise BrowserProviderError(f"BrowserPool initialization failed: {exc}") from exc
 
-    async def _setup_route_interception(self, context: BrowserContext, allow_media: bool) -> None:
+    async def _setup_route_interception(
+        self,
+        context: BrowserContext,
+        allow_media: bool,
+        allow_trackers: bool = False,
+    ) -> None:
         """Attaches route-level resource abortion to preserve bandwidth and heap memory."""
         async def _handle_route(route: Route) -> None:
             req_url = route.request.url.lower()
             parsed = urlparse(req_url)
             path = parsed.path
 
-            # 1. Block tracking beacons & ad analytics unconditionally
-            if any(tracker in parsed.netloc for tracker in TRACKING_DOMAINS):
-                await route.abort()
-                return
+            # 1. Block tracking beacons & ad analytics unconditionally unless allow_trackers is True
+            if not allow_trackers:
+                if any(tracker in parsed.netloc for tracker in TRACKING_DOMAINS):
+                    await route.abort()
+                    return
 
             # 2. Block heavy media and font formats unless allow_media is True
             if not allow_media:
@@ -169,6 +191,7 @@ class BrowserPoolManager:
     async def get_context(
         self,
         allow_media: Optional[bool] = None,
+        allow_trackers: bool = False,
         viewport: Optional[Dict[str, int]] = None,
         extra_http_headers: Optional[Dict[str, str]] = None,
         **context_kwargs: Any,
@@ -180,46 +203,62 @@ class BrowserPoolManager:
         if not self.is_initialized:
             await self.initialize()
 
-        if not self._browser or not self._semaphore:
+        sem = self._semaphore
+        if not self._browser or not sem:
             raise BrowserProviderError("Browser pool is not initialized.")
 
-        await self._semaphore.acquire()
+        await sem.acquire()
         context: Optional[BrowserContext] = None
+        incremented = False
         media_allowed = self.config.allow_media if allow_media is None else allow_media
 
         try:
+            browser = self._browser
+            if not self.is_initialized or browser is None:
+                raise BrowserProviderError("Browser pool is not initialized.")
             vp = viewport or {"width": self.config.width, "height": self.config.height}
-            context = await self._browser.new_context(
+            context = await browser.new_context(
                 viewport=vp,
                 extra_http_headers=extra_http_headers,
                 **context_kwargs,
             )
             self._active_contexts += 1
+            incremented = True
 
             # Attach route interception to context
-            await self._setup_route_interception(context, allow_media=media_allowed)
+            await self._setup_route_interception(
+                context,
+                allow_media=media_allowed,
+                allow_trackers=allow_trackers,
+            )
 
             yield context
         finally:
-            if context:
+            if context is not None:
                 try:
                     await context.close()
                 except Exception as exc:
                     logger.debug(f"[BrowserPoolManager] Non-fatal error closing ephemeral context: {exc}")
+            if incremented:
                 self._active_contexts = max(0, self._active_contexts - 1)
-            self._semaphore.release()
+            sem.release()
 
     @asynccontextmanager
     async def get_page(
         self,
         allow_media: Optional[bool] = None,
+        allow_trackers: bool = False,
         **context_kwargs: Any,
     ) -> AsyncGenerator[Page, None]:
         """
         Dispenses an ephemeral Page within a managed ephemeral context.
         Guarantees complete page and context teardown on exit.
         """
-        async with self.get_context(allow_media=allow_media, **context_kwargs) as ctx:
+        async with self.get_context(
+            allow_media=allow_media,
+            allow_trackers=allow_trackers,
+            **context_kwargs,
+        ) as ctx:
             page = await ctx.new_page()
             try:
                 yield page
@@ -235,15 +274,20 @@ class BrowserPoolManager:
         async with self._lock:
             try:
                 if self._browser:
-                    await self._browser.close()
+                    try:
+                        await self._browser.close()
+                    except Exception as exc:
+                        logger.warning(f"[BrowserPoolManager] Error closing browser during shutdown: {exc}")
                 if self._playwright:
-                    await self._playwright.stop()
+                    try:
+                        await self._playwright.stop()
+                    except Exception as exc:
+                        logger.warning(f"[BrowserPoolManager] Error stopping playwright during shutdown: {exc}")
                 logger.info("[BrowserPoolManager] Browser pool shut down cleanly.")
-            except Exception as exc:
-                logger.warning(f"[BrowserPoolManager] Error during pool shutdown: {exc}")
             finally:
                 self._browser = None
                 self._playwright = None
+                self._semaphore = None
                 self._initialized = False
                 self._active_contexts = 0
 

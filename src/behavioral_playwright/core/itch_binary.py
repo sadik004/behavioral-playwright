@@ -219,17 +219,6 @@ class ItchBinaryParser:
                 })
             else:
                 result.messages.append(message)
-                if message["type"] == "P":
-                    self.trades.append({
-                        "kind": "trade",
-                        "order_ref": message["order_ref"],
-                        "price": message["price"],
-                        "shares": message["shares"],
-                        "match_number": message["match_number"],
-                        "stock": message["stock"],
-                        "side": "buy" if message["buy_sell_indicator"] == "B" else "sell",
-                    })
-                    self._accumulate_bar(message["price"], message["shares"])
             index += 1
             offset += 2 + msg_len
         result.trades = list(self.trades)
@@ -417,6 +406,16 @@ class ItchBinaryParser:
             "match_number": match,
         }
         message.update(_common_prefix(msg))
+        self.trades.append({
+            "kind": "trade",
+            "order_ref": ref,
+            "price": message["price"],
+            "shares": shares,
+            "match_number": match,
+            "stock": stock,
+            "side": "buy" if side_char == "B" else "sell",
+        })
+        self._accumulate_bar(message["price"], shares)
         return message
 
     # ------------------------------------------------------------ bar logic

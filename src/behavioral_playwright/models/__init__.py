@@ -17,6 +17,25 @@ from behavioral_playwright.models.reddit_dtos import (
     RedditLeadAuditDTO,
     RedditLeadDTO,
 )
+from behavioral_playwright.models.meta_ad_spy_dtos import (
+    DestinationType,
+    MetaAdSpyItemDTO,
+    MetaAdSpyReportDTO,
+)
+from behavioral_playwright.models.capi_gtm_dtos import (
+    CapiGtmAuditMetricsDTO,
+    CapiGtmAuditReportDTO,
+)
+from behavioral_playwright.models.consent_mode_dtos import (
+    ConsentModeAuditReportDTO,
+    ConsentModeV2DetailsDTO,
+)
+from behavioral_playwright.models.checkout_funnel_dtos import (
+    CapturedBeaconEventDTO,
+    CheckoutFunnelAuditReportDTO,
+    FunnelStageResultDTO,
+    FunnelStagesReportDTO,
+)
 
 __all__ = [
     "BoundingBox",
@@ -31,5 +50,16 @@ __all__ = [
     "RedditLeadDTO",
     "RedditLeadAuditDTO",
     "RedditAuthStatusDTO",
+    "DestinationType",
+    "MetaAdSpyItemDTO",
+    "MetaAdSpyReportDTO",
+    "CapiGtmAuditMetricsDTO",
+    "CapiGtmAuditReportDTO",
+    "ConsentModeV2DetailsDTO",
+    "ConsentModeAuditReportDTO",
+    "CapturedBeaconEventDTO",
+    "FunnelStageResultDTO",
+    "FunnelStagesReportDTO",
+    "CheckoutFunnelAuditReportDTO",
 ]
 

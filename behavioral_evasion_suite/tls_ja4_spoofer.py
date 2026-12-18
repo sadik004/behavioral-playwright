@@ -32,6 +32,16 @@ except ImportError:
             raise RuntimeError("curl_cffi is not installed; refusing to return fake Static Output HTML")
 
 
+        async def close(self) -> None:
+            return None
+
+        async def __aenter__(self) -> "AsyncSession":
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+            await self.close()
+
+
 class TLSJA4Spoofer:
     """
     Outfits lightweight protocol requests with high-fidelity JA4/TLS handshakes
@@ -40,6 +50,6 @@ class TLSJA4Spoofer:
     def __init__(self, impersonate_profile: str = "chrome124") -> None:
         self.impersonate_profile = impersonate_profile
 
-    def get_session(self) -> AsyncSession:
+    def get_session(self, **kwargs: Any) -> AsyncSession:
         """Spawns a curl_cffi-backed AsyncSession matching exact browser signatures."""
-        return AsyncSession(impersonate=self.impersonate_profile)
+        return AsyncSession(impersonate=self.impersonate_profile, **kwargs)

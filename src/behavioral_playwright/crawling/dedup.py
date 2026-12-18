@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 _TRACKING_PARAMS = frozenset(
@@ -163,10 +163,33 @@ class SimHashDeduplicator:
                 return True, sh, dist, existing_url
 
         # Index new SimHash
-        new_idx = len(self._hashes)
-        self._hashes.append((sh, url))
-        for band_idx in range(4):
-            band_val = (sh >> (band_idx * 16)) & 0xFFFF
-            self._bands.setdefault((band_idx, band_val), []).append(new_idx)
+        self.add_existing_hash(sh, url)
 
         return False, sh, (0 if min_dist == 65 else min_dist), matched_url
+
+    def add_existing_hash(self, simhash_int: int, url: str = "") -> None:
+        """Indexes an existing 64-bit SimHash into the LSH band table (e.g. on crash-resume)."""
+        new_idx = len(self._hashes)
+        self._hashes.append((simhash_int, url))
+        for band_idx in range(4):
+            band_val = (simhash_int >> (band_idx * 16)) & 0xFFFF
+            self._bands.setdefault((band_idx, band_val), []).append(new_idx)
+
+    def export_state(self) -> Dict[str, Any]:
+        """Exports seen URLs and indexed SimHashes for persistent checkpointing."""
+        return {
+            "seen_urls": sorted(self._seen_urls),
+            "hashes": list(self._hashes),
+        }
+
+    def load_state(
+        self,
+        seen_urls: Iterable[str],
+        hashes: Iterable[Tuple[int, str]],
+    ) -> None:
+        """Hydrates seen URLs and SimHash LSH bands from persistent storage."""
+        for u in seen_urls:
+            if u:
+                self._seen_urls.add(u)
+        for sh_int, url in hashes:
+            self.add_existing_hash(int(sh_int), url or "")

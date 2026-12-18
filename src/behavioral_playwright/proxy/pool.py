@@ -88,13 +88,16 @@ class ProxyPool:
         tag: Optional[str] = None,
     ) -> Optional[ProxyNode]:
         """Returns the next suitable proxy based on strategy or sticky session binding."""
-        # 1. Check sticky session
-        if session_id:
-            now = time.time()
-            if session_id in self._sticky_sessions:
-                node, expires_at = self._sticky_sessions[session_id]
-                if now < expires_at and node.is_available:
-                    return node
+        # 1. Prune expired sticky sessions and check sticky binding
+        now = time.time()
+        expired_keys = [sid for sid, (_, exp) in self._sticky_sessions.items() if now >= exp]
+        for sid in expired_keys:
+            self._sticky_sessions.pop(sid, None)
+
+        if session_id and session_id in self._sticky_sessions:
+            node, expires_at = self._sticky_sessions[session_id]
+            if now < expires_at and node.is_available and (not tag or tag in node.tags):
+                return node
 
         # 2. Filter candidates
         candidates = [n for n in self._nodes if n.is_available]

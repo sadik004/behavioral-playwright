@@ -31,9 +31,10 @@ class ScrollController:
 
     async def to_element(self, selector: str) -> None:
         """Scrolls element into view."""
-        await self.page.evaluate(f"""
-            () => {{
-                const el = document.querySelector('{selector}');
-                if (el) el.scrollIntoView({{behavior: 'smooth', block: 'center'}});
-            }}
-        """)
+        await self.page.evaluate(
+            """(sel) => {
+                const el = document.querySelector(sel);
+                if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+            }""",
+            selector,
+        )

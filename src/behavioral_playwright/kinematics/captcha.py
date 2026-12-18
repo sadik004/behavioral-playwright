@@ -12,7 +12,7 @@ Research-Grade Circuit Breaker & Markov Cyclic Redirection Detector:
 
 import math
 import time
-from typing import List, Dict, Optional, Any
+from typing import Callable, List, Dict, Optional, Any
 from urllib.parse import urlparse
 
 
@@ -39,7 +39,13 @@ class ResolvedCAPTCHAInfiniteLoopDetector:
         decay_gamma: float = 0.45,
         trip_trust_threshold: Optional[float] = None,
         half_open_timeout_sec: float = 30.0,
-        history_limit: int = 20
+        history_limit: int = 20,
+        on_trip_callback: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        circuit_breaker: Optional[Any] = None,
+        proxy_rotator: Optional[Any] = None,
+        proxy_pool: Optional[Any] = None,
+        persona_matrix: Optional[Any] = None,
+        clearance_bridge: Optional[Any] = None,
     ):
         self.critical_trust_threshold = trip_trust_threshold if trip_trust_threshold is not None else critical_trust_threshold
         self.alpha = alpha
@@ -48,6 +54,12 @@ class ResolvedCAPTCHAInfiniteLoopDetector:
         self.decay_gamma = decay_gamma
         self.half_open_timeout_sec = half_open_timeout_sec
         self.history_limit = history_limit
+        self.on_trip_callback = on_trip_callback
+        self.circuit_breaker = circuit_breaker
+        self.proxy_rotator = proxy_rotator
+        self.proxy_pool = proxy_pool
+        self.persona_matrix = persona_matrix
+        self.clearance_bridge = clearance_bridge
 
         self.reset()
 
@@ -163,6 +175,8 @@ class ResolvedCAPTCHAInfiniteLoopDetector:
         else:
             self.trust_score = 1.0
 
+        prev_state = self.circuit_state
+
         # 6. Circuit Breaker State Transitions
         if self.circuit_state == self.STATE_HALF_OPEN:
             if is_challenge or loop_detected:
@@ -188,15 +202,84 @@ class ResolvedCAPTCHAInfiniteLoopDetector:
             else self.ACTION_PROCEED
         )
 
-        return {
+        result: Dict[str, Any] = {
             "circuit_state": self.circuit_state,
             "recommended_action": recommended_action,
             "trust_score": round(self.trust_score, 4),
             "poisson_probability": round(poisson_prob, 6),
             "loop_detected": loop_detected,
             "consecutive_challenges": consecutive_challenges,
-            "url": norm_url
+            "url": norm_url,
         }
+
+        just_tripped = self.circuit_state == self.STATE_OPEN and prev_state != self.STATE_OPEN
+        if just_tripped:
+            cb_state_val: Optional[str] = None
+            rotated_proxy: Optional[str] = None
+            ticket_id: Optional[str] = None
+
+            if self.circuit_breaker is not None:
+                if hasattr(self.circuit_breaker, "trigger_cooldown"):
+                    self.circuit_breaker.trigger_cooldown(
+                        reason="challenge_loop" if loop_detected else "trust_decay"
+                    )
+                elif hasattr(self.circuit_breaker, "record_failure"):
+                    self.circuit_breaker.record_failure()
+                cb_state_val = getattr(getattr(self.circuit_breaker, "state", None), "value", None)
+
+            if self.persona_matrix is not None:
+                anchor = getattr(self.persona_matrix, "anchor", None)
+                if anchor is not None and hasattr(anchor, "quarantine_and_rotate"):
+                    rotated_proxy = anchor.quarantine_and_rotate(now=current_time)
+            if rotated_proxy is None and self.proxy_rotator is not None and hasattr(self.proxy_rotator, "select_proxy"):
+                try:
+                    arm = self.proxy_rotator.select_proxy(policy="thompson", now=current_time)
+                    rotated_proxy = getattr(arm, "proxy_url", None)
+                except Exception:
+                    pass
+            if rotated_proxy is None and self.proxy_pool is not None and hasattr(self.proxy_pool, "get_proxy"):
+                try:
+                    node = self.proxy_pool.get_proxy()
+                    if node is not None:
+                        rotated_proxy = getattr(node, "url", None) or f"{node.host}:{node.port}"
+                except Exception:
+                    pass
+
+            if self.clearance_bridge is not None and hasattr(self.clearance_bridge, "create_handoff_ticket"):
+                try:
+                    self.clearance_bridge.invalidate_lease(norm_url)
+                    tkt = self.clearance_bridge.create_handoff_ticket(
+                        url=norm_url,
+                        reason="challenge_loop" if loop_detected else "trust_decay",
+                        proxy_url=rotated_proxy,
+                        circuit_state=cb_state_val or self.circuit_state,
+                    )
+                    ticket_id = tkt.ticket_id
+                except Exception:
+                    pass
+
+            if any(
+                x is not None
+                for x in (
+                    self.circuit_breaker,
+                    self.proxy_rotator,
+                    self.proxy_pool,
+                    self.persona_matrix,
+                    self.clearance_bridge,
+                )
+            ):
+                result["proxy_rotated_to"] = rotated_proxy
+                result["circuit_breaker_state"] = cb_state_val or self.circuit_state
+                result["handoff_ticket_id"] = ticket_id
+                result["auto_solve_attempted"] = False
+
+            if self.on_trip_callback is not None:
+                try:
+                    self.on_trip_callback(result)
+                except Exception:
+                    pass
+
+        return result
 
     # -----------------------------------------------------------------------
     # Legacy Framework Compatibility

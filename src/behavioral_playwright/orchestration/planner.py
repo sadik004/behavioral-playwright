@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import re
 from typing import Any, Callable, Dict, List, Optional
 
 from behavioral_playwright.orchestration.exceptions import PlanError
@@ -48,7 +49,7 @@ class DeterministicPlanner(BasePlanner):
                         action_type=ActionType.NAVIGATION,
                         input_data={"url": url},
                         preconditions=[Condition(name="page_open", condition_type="page_open")],
-                        postconditions=[Condition(name="url_matches", condition_type="url_matches", params={"pattern": url})],
+                        postconditions=[Condition(name="url_matches", condition_type="url_matches", params={"pattern": re.escape(url)})],
                     )
                 )
             if selector:

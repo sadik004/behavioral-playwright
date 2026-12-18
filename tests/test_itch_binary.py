@@ -15,9 +15,12 @@ from pathlib import Path
 import pytest
 
 BASE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE))
+SRC_DIR = BASE / "src"
+for _p in (str(SRC_DIR), str(BASE)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-from itch_binary import (  # noqa: E402
+from behavioral_playwright.core.itch_binary import (  # noqa: E402
     EXPECTED_LENGTHS,
     ItchBinaryParser,
     ItchInvalidFieldError,

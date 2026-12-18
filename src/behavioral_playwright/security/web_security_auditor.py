@@ -246,16 +246,21 @@ DOM_SINK_HOOK_SCRIPT = """
     } catch(e) {}
 
     try {
-        const proto = HTMLElement.prototype;
         ['innerHTML', 'outerHTML'].forEach(prop => {
-            const descriptor = Object.getOwnPropertyDescriptor(proto, prop);
+            const targetProto = Object.getOwnPropertyDescriptor(Element.prototype, prop)
+                ? Element.prototype
+                : HTMLElement.prototype;
+            const descriptor = Object.getOwnPropertyDescriptor(targetProto, prop);
             if (descriptor && descriptor.set) {
                 const originalSet = descriptor.set;
-                Object.defineProperty(proto, prop, {
+                Object.defineProperty(targetProto, prop, {
+                    get: descriptor.get,
                     set: function(value) {
                         logSink(prop, this.tagName, value);
                         return originalSet.call(this, value);
-                    }
+                    },
+                    enumerable: descriptor.enumerable,
+                    configurable: descriptor.configurable
                 });
             }
         });
@@ -362,8 +367,12 @@ class DualContextAuditor:
                 })
             return findings
 
+        override_keys_lower = {k.lower() for k in self.user_b_auth_headers}
         for req in list(self.captured_requests):
-            swapped_headers = {k: v for k, v in req["headers"].items() if k.lower() not in ["host", "content-length"]}
+            swapped_headers = {
+                k: v for k, v in req["headers"].items()
+                if k.lower() not in ["host", "content-length"] and k.lower() not in override_keys_lower
+            }
             swapped_headers.update(self.user_b_auth_headers)
             try:
                 response = await self.context_b.request.fetch(

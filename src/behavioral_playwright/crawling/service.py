@@ -78,10 +78,13 @@ def _from_signed_64(val: int) -> int:
 # =============================================================================
 
 class SimHashDetector:
-    """64-bit SimHash near-duplicate detector with configurable Hamming distance."""
+    """64-bit SimHash near-duplicate detector delegating to `SimHashDeduplicator`."""
 
     def __init__(self, threshold: int = 3) -> None:
+        from .dedup import SimHashDeduplicator
+
         self.threshold = threshold
+        self._dedup = SimHashDeduplicator(max_hamming_distance=threshold)
         self._seen_hashes: List[int] = []
 
     @staticmethod
@@ -91,43 +94,45 @@ class SimHashDetector:
         return struct.unpack("<Q", digest[:8])[0]
 
     def compute_simhash(self, text: str) -> int:
-        """Calculates 64-bit SimHash fingerprint over word tokens."""
+        """Calculates 64-bit SimHash fingerprint over word tokens via `compute_simhash_64`."""
+        from .dedup import compute_simhash_64
+
         if not text:
             return 0
         tokens = re.findall(r"\b\w{3,}\b", text.lower())
         if len(tokens) < 10:
             return 0
-        freqs: Dict[str, int] = {}
-        for t in tokens:
-            freqs[t] = freqs.get(t, 0) + 1
-
-        v = [0] * 64
-        for token, count in freqs.items():
-            h = self._hash64(token)
-            for i in range(64):
-                if (h >> i) & 1:
-                    v[i] += count
-                else:
-                    v[i] -= count
-
-        simhash = 0
-        for i in range(64):
-            if v[i] > 0:
-                simhash |= (1 << i)
-        return simhash
+        return compute_simhash_64(text)
 
     def is_near_duplicate(self, simhash: int) -> bool:
         """Returns True if Hamming distance <= threshold to any previously seen hash."""
+        from .dedup import hamming_distance_64
+
         if simhash == 0:
             return False
-        for seen in self._seen_hashes:
-            diff = bin(seen ^ simhash).count("1")
-            if diff <= self.threshold:
-                return True
+
+        if self.threshold <= 3 and len(self._dedup._hashes) > 64:
+            candidates: set[int] = set()
+            for band_idx in range(4):
+                band_val = (simhash >> (band_idx * 16)) & 0xFFFF
+                candidates.update(self._dedup._bands.get((band_idx, band_val), ()))
+            for idx in candidates:
+                existing_hash, _ = self._dedup._hashes[idx]
+                if hamming_distance_64(simhash, existing_hash) <= self.threshold:
+                    return True
+        else:
+            for existing_hash, _ in self._dedup._hashes:
+                if hamming_distance_64(simhash, existing_hash) <= self.threshold:
+                    return True
+
+        self._dedup.add_existing_hash(simhash, "")
         self._seen_hashes.append(simhash)
         return False
 
     def clear(self) -> None:
+        from .dedup import SimHashDeduplicator
+
+        self._dedup = SimHashDeduplicator(max_hamming_distance=self.threshold)
         self._seen_hashes.clear()
 
 
@@ -303,13 +308,20 @@ class AutoRuleSchemaExtractor:
 class CrawlingService:
     """4-Tier Adaptive Crawler with WAL frontier, OPIC+BM25 scoring, and Thompson Sampling."""
 
-    def __init__(self, tiered_crawler: Optional[TieredCrawlerService] = None) -> None:
+    def __init__(
+        self,
+        tiered_crawler: Optional[TieredCrawlerService] = None,
+        domain_blacklist: Optional[Any] = None,
+        clearance_bridge: Optional[Any] = None,
+    ) -> None:
         self.rate_limit_rpm: int = 60
         self.limiter = TokenBucketRateLimiter(rpm=self.rate_limit_rpm)
         self.simhash_detector = SimHashDetector(threshold=3)
         self.router = ThompsonSamplingDomainRouter()
         self.schema_extractor = AutoRuleSchemaExtractor()
         self.tiered_crawler = tiered_crawler
+        self.domain_blacklist: List[str] = list(domain_blacklist) if domain_blacklist else []
+        self.clearance_bridge = clearance_bridge
 
     # -- session state & WAL connection -------------------------------------
     def _get_wal_connection(self, db_path: str) -> sqlite3.Connection:
@@ -492,9 +504,49 @@ class CrawlingService:
             p1 = CurlCffiProvider()
             if p1.is_available():
                 t0 = time.monotonic()
-                resp = await p1.afetch(url)
-                if getattr(resp, "status_code", 0) == 200 and getattr(resp, "text", ""):
-                    html = resp.text
+                fetch_kwargs: Dict[str, Any] = {}
+                bound_lease: Optional[Any] = None
+                if self.clearance_bridge is not None:
+                    opts = options or {}
+                    opt_headers = opts.get("headers")
+                    opt_ua = opts.get("user_agent")
+                    if opt_ua is None and isinstance(opt_headers, dict):
+                        for hk, hv in opt_headers.items():
+                            if str(hk).lower() == "user-agent":
+                                opt_ua = str(hv).strip()
+                                break
+                    opt_tls = opts.get("tls_impersonate") or opts.get("impersonate")
+                    opt_proxy = opts.get("proxy") or opts.get("proxy_url")
+                    bound_lease = self.clearance_bridge.get_bound_lease(
+                        url,
+                        user_agent=opt_ua,
+                        tls_impersonate=opt_tls,
+                        proxy_url=opt_proxy,
+                        invalidate_on_mismatch=True,
+                    )
+                    if bound_lease is not None:
+                        fetch_kwargs["headers"] = bound_lease.build_request_headers(opt_headers)
+                        if bound_lease.proxy_url:
+                            fetch_kwargs["proxy"] = bound_lease.proxy_url
+                        if bound_lease.tls_impersonate:
+                            fetch_kwargs["impersonate"] = bound_lease.tls_impersonate
+
+                try:
+                    resp = await p1.afetch(url, **fetch_kwargs)
+                except TypeError:
+                    resp = await p1.afetch(url)
+
+                resp_status = getattr(resp, "status_code", 0)
+                resp_headers = getattr(resp, "headers", {}) or {}
+                resp_text = getattr(resp, "text", "") or ""
+                if self.clearance_bridge is not None and bound_lease is not None:
+                    if self.clearance_bridge.is_challenge_response(resp_status, resp_headers, resp_text):
+                        self.clearance_bridge.invalidate_lease(url)
+                    else:
+                        bound_lease.reuse_count += 1
+
+                if resp_status == 200 and resp_text:
+                    html = resp_text
                     if not any(kw in html.lower() for kw in ["cf-chl-bypass", "challenge-running", "turnstile", "interstitial"]):
                         self.router.record_outcome(domain, 1, True, time.monotonic() - t0)
                         return {"html": html, "tier": 1, "status": "success"}
@@ -535,13 +587,17 @@ class CrawlingService:
 
         # Tier 4 Fallback: Real SessionHandoff package path
         try:
-            try:
-                from behavioral_playwright.handoff.session_handoff import SessionHandoff
-            except Exception:
-                from behavioral_playwright.handoff.session_handoff import SessionHandoff
+            from behavioral_playwright.handoff.session_handoff import SessionHandoff
             _handoff = SessionHandoff()
+            ticket = _handoff.create_handoff_ticket(url=url, reason="tier_exhausted")
             self.router.record_outcome(domain, 4, False)
-            return {"html": "", "tier": 4, "status": "handoff_required", "handoff_ready": True}
+            return {
+                "html": "",
+                "tier": 4,
+                "status": "handoff_required",
+                "handoff_ready": True,
+                "ticket": ticket,
+            }
         except Exception as exc:
             logger.debug(f"[VeilEngine Tier 4] SessionHandoff unavailable for {url}: {exc}")
             self.router.record_outcome(domain, 4, False)
@@ -549,6 +605,25 @@ class CrawlingService:
         return {"html": "", "tier": 0, "status": "exhausted"}
 
     # -- recursive crawl ----------------------------------------------------
+    def create_frontier(
+        self,
+        target_query: Optional[str] = None,
+        max_depth: int = 4,
+        db_path: Optional[str] = None,
+        task_queue: Optional[Any] = None,
+        domain_blacklist: Optional[Any] = None,
+    ) -> Any:
+        """Creates a PriorityCrawlFrontier backed by SQLiteTaskQueue and SimHashDeduplicator."""
+        from .frontier import PriorityCrawlFrontier
+
+        return PriorityCrawlFrontier(
+            target_query=target_query,
+            max_depth=max_depth,
+            db_path=db_path,
+            task_queue=task_queue,
+            domain_blacklist=domain_blacklist or self.domain_blacklist,
+        )
+
     async def crawl_recursive(
         self,
         url: str,
@@ -568,14 +643,24 @@ class CrawlingService:
                 return type("FetchResult", (), {"html": res.get("html", ""), "tier": res.get("tier", 1)})()
             scrape_fn = _default_engine_fetch
 
-        self.init_crawl_session(db_path)
         self.simhash_detector.clear()
-        self.save_crawl_state(db_path, url, status="pending", depth=0, priority=1.0, opic_cash=1.0)
+        frontier = self.create_frontier(max_depth=max_depth, domain_blacklist=self.domain_blacklist)
+        seeded = frontier.push(url, depth=0)
 
         visited: List[str] = []
         root_netloc = urlparse(url).netloc
         conn = self._get_wal_connection(db_path)
         try:
+            conn.executescript(_CRAWL_SCHEMA)
+            if seeded:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO crawl_urls (url, depth, status, priority, opic_cash, timestamp)
+                    VALUES (?, ?, 'pending', ?, ?, CURRENT_TIMESTAMP)
+                    """,
+                    (url, 0, 1.0, 1.0),
+                )
+            conn.commit()
             for depth in range(max_depth):
                 if max_pages and len(visited) >= max_pages:
                     break
@@ -626,10 +711,11 @@ class CrawlingService:
                             for link in filtered:
                                 # Priority combines OPIC cash + depth factor
                                 prio = distributed_cash / float(depth + 2)
-                                conn.execute(
-                                    "INSERT OR IGNORE INTO crawl_urls"
-                                    " (url, depth, status, priority, opic_cash) VALUES (?, ?, 'pending', ?, ?)",
-                                    (link, depth + 1, prio, distributed_cash))
+                                if frontier.push(link, base_url=curr_url, depth=depth + 1, parent_score=prio):
+                                    conn.execute(
+                                        "INSERT OR IGNORE INTO crawl_urls"
+                                        " (url, depth, status, priority, opic_cash) VALUES (?, ?, 'pending', ?, ?)",
+                                        (link, depth + 1, prio, distributed_cash))
 
                         conn.execute(
                             "UPDATE crawl_urls SET status='completed', simhash=?"
@@ -649,6 +735,7 @@ class CrawlingService:
                         conn.commit()
                         continue
         finally:
+            frontier.close()
             conn.close()
         return visited
 
@@ -840,14 +927,16 @@ class TieredCrawlerService:
             CrawlerTier.BROWSER_STEALTH_KINEMATICS: 4,
         }
 
+        merged = {**(options or {}), **kwargs}
         req = CrawlRequest(
             url=url,
-            initial_tier=kwargs.get("initial_tier", CrawlerTier.HTTP_FAST),
-            max_tier=kwargs.get("max_tier", CrawlerTier.BROWSER_STEALTH_KINEMATICS),
-            headers=kwargs.get("headers"),
-            anti_bot_detection=kwargs.get("anti_bot_detection", True),
+            initial_tier=merged.get("initial_tier", CrawlerTier.HTTP_FAST),
+            max_tier=merged.get("max_tier", CrawlerTier.BROWSER_STEALTH_KINEMATICS),
+            headers=merged.get("headers"),
+            timeout_s=float(merged.get("timeout_s", 15.0)),
+            anti_bot_detection=merged.get("anti_bot_detection", True),
         )
-        resp = await self.crawl(req, use_checkpoint=kwargs.get("use_checkpoint", False))
+        resp = await self.crawl(req, use_checkpoint=merged.get("use_checkpoint", False))
         tier_int = tier_map.get(resp.resolved_tier, 1)
         status = "success" if resp.is_success else "failed"
 
@@ -919,7 +1008,7 @@ class TieredCrawlerService:
             return f"cloudflare_mitigated_{headers_lower['cf-mitigated']}"
         if "cf-turnstile" in body_lower or "cf-chl-bypass" in body_lower:
             return "cloudflare_turnstile_challenge"
-        if "just a moment..." in body or "attention required!" in body:
+        if "just a moment..." in body_lower or "attention required!" in body_lower:
             return "cloudflare_js_challenge"
         if ("cf-ray" in headers_lower or headers_lower.get("server") == "cloudflare") and status_code in (403, 503):
             return "cloudflare_waf_block"
@@ -963,10 +1052,13 @@ class TieredCrawlerService:
                     text = resp.read().decode("utf-8", errors="replace")
                     return code, hdrs, text
             except urllib.error.HTTPError as he:
-                code = he.code
-                hdrs = {k.lower(): str(v) for k, v in he.headers.items()}
-                text = he.read().decode("utf-8", errors="replace")
-                return code, hdrs, text
+                try:
+                    code = he.code
+                    hdrs = {k.lower(): str(v) for k, v in (he.headers.items() if he.headers else [])}
+                    text = he.read().decode("utf-8", errors="replace") if he.fp is not None else ""
+                    return code, hdrs, text
+                finally:
+                    he.close()
 
         return await loop.run_in_executor(None, _sync_fetch)
 
@@ -1081,12 +1173,14 @@ class TieredCrawlerService:
                 CrawlerTier.BROWSER_STEALTH_KINEMATICS,
             ]
 
-            # Determine start index based on initial_tier
+            # Determine start and max indices based on initial_tier / max_tier
             start_idx = 0
+            max_idx = len(tier_order) - 1
             for idx, t in enumerate(tier_order):
                 if t == request.initial_tier:
                     start_idx = idx
-                    break
+                if t == request.max_tier:
+                    max_idx = idx
 
             escalation_history: List[EscalationRecord] = []
             last_status_code = 0
@@ -1095,7 +1189,8 @@ class TieredCrawlerService:
             last_tier = tier_order[start_idx]
             challenge: Optional[str] = None
 
-            for current_tier in tier_order[start_idx:]:
+            for current_idx in range(start_idx, len(tier_order)):
+                current_tier = tier_order[current_idx]
                 last_tier = current_tier
                 t_start = time.perf_counter()
                 code: Optional[int] = None
@@ -1143,7 +1238,7 @@ class TieredCrawlerService:
                     logger.info(
                         f"[TieredCrawler] Escalating from {current_tier.value} due to: {challenge} (latency={latency_ms:.1f}ms)"
                     )
-                    if current_tier == request.max_tier:
+                    if current_idx >= max_idx:
                         break
                 else:
                     # Clean success without challenge

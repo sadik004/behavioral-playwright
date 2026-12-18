@@ -28,6 +28,7 @@ wheels/
 htmlcov/
 forensics/
 *.db
+bp_metrics.db
 *.sqlite
 *.zip
 *storage_state.json

@@ -6,10 +6,12 @@ algorithmic budget extraction, and custom technical pitch generation.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 try:
@@ -50,6 +52,12 @@ DEFAULT_INTENT_KEYWORDS = [
 
 BUDGET_REGEX = re.compile(
     r"(\$\s*\d+[\d,]*(?:\.\d{2})?(?:\s*-\s*\$\s*\d+[\d,]*(?:\.\d{2})?)?(?:\s*/\s*(?:hr|hour|project|month|k))?)",
+    re.IGNORECASE,
+)
+
+SELLER_PROMO_REGEX = re.compile(
+    r"(\[for\s*hire\]|\bfor\s+hire\b|\bi\s+help\s+(agencies|businesses)\b|"
+    r"\bavailable\s+for\s+remote\s+work\b|\bmessage\s+me\s+for\s+my\s+portfolio\b)",
     re.IGNORECASE,
 )
 
@@ -100,6 +108,60 @@ class RedditAutomationClient:
             logger.debug(f"[RedditClient] Subreddit JSON endpoint notice for r/{subreddit}: {exc}")
             return []
 
+    @staticmethod
+    def _fetch_arctic_shift_json(subreddit: str, limit: int = 25) -> List[Dict[str, Any]]:
+        """Failover archive fetcher via Arctic Shift when reddit.com is unreachable or throttled."""
+        capped = max(1, min(int(limit), 100))
+        url = (
+            f"https://arctic-shift.photon-reddit.com/api/posts/search"
+            f"?subreddit={subreddit}&limit={capped}&sort=desc"
+        )
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "BehavioralPlaywright-RedditClient/1.0",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                rows = payload.get("data", payload) if isinstance(payload, dict) else payload
+                return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        except Exception as exc:
+            logger.debug(f"[RedditClient] Arctic Shift failover notice for r/{subreddit}: {exc}")
+            return []
+
+    @staticmethod
+    def _fetch_pullpush_json(
+        subreddit: str,
+        keyword: Optional[str] = None,
+        limit: int = 25,
+    ) -> List[Dict[str, Any]]:
+        """Secondary archive failover via PullPush when Arctic Shift or Reddit cannot serve keyword filters."""
+        capped = max(1, min(int(limit), 100))
+        url = (
+            f"https://api.pullpush.io/reddit/search/submission/"
+            f"?subreddit={subreddit}&size={capped}&sort=desc"
+        )
+        if keyword:
+            url += f"&q={urllib.parse.quote(keyword)}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "BehavioralPlaywright-RedditClient/1.0",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                rows = payload.get("data", []) if isinstance(payload, dict) else []
+                return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        except Exception as exc:
+            logger.debug(f"[RedditClient] PullPush failover notice for r/{subreddit}: {exc}")
+            return []
+
     async def _scrape_subreddit_dom(self, subreddit: str, limit: int = 25) -> List[Dict[str, Any]]:
         """Fallback Shreddit DOM parser via BrowserPoolManager when HTTP endpoint is throttled."""
         pool = await self._get_pool()
@@ -134,6 +196,76 @@ class RedditAutomationClient:
 
         return results
 
+    async def _scrape_arctic_shift_ui(
+        self,
+        subreddit: str,
+        limit: int = 25,
+        after: Optional[str] = None,
+        before: Optional[str] = None,
+        headless: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Visible/headed browser scraper against Arctic Shift web UI (.post-container)."""
+        if async_playwright is None:
+            return []
+        capped = max(1, min(int(limit), 25))
+        url = (
+            f"https://arctic-shift.photon-reddit.com/search"
+            f"?fun=posts_search&subreddit={subreddit}&limit={capped}&sort=desc"
+        )
+        if after:
+            url += f"&after={after}"
+        if before:
+            url += f"&before={before}"
+
+        results: List[Dict[str, Any]] = []
+        pool = BrowserPoolManager(config=BrowserConfig(headless=headless, channel="chrome", allow_media=True))
+        try:
+            await pool.initialize()
+            async with pool.get_page(allow_media=True) as page:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                await page.get_by_role("button", name="Search", exact=True).click()
+                await page.wait_for_function(
+                    "() => document.querySelectorAll('.post-container').length > 0 "
+                    "|| document.body.innerText.includes('Timeout')",
+                    timeout=15000,
+                )
+                raw_cards = await page.evaluate(
+                    """() => Array.from(document.querySelectorAll('.post-container')).map(el => {
+                        const a = el.querySelector('a[href*="/comments/"]');
+                        return {url: a ? a.href : '', text: (el.innerText || '').trim()};
+                    }).filter(x => x.url && x.text)"""
+                )
+                seen_urls = set()
+                for card in raw_cards:
+                    if card["url"] in seen_urls:
+                        continue
+                    seen_urls.add(card["url"])
+                    lines = [ln.strip() for ln in card["text"].splitlines() if ln.strip()]
+                    author = next((ln[2:] for ln in lines if ln.startswith("u/")), "")
+                    body_lines = [
+                        ln for ln in lines
+                        if ln not in {"r/" + subreddit, "by", "|", "Reddit", "Archive"}
+                        and not ln.startswith("u/")
+                        and not (ln.startswith("at ") and "T" in ln)
+                        and not ln.isdigit()
+                    ]
+                    title = body_lines[0] if body_lines else ""
+                    selftext = "\n".join(body_lines[1:]) if len(body_lines) > 1 else ""
+                    if title:
+                        results.append({
+                            "id": card["url"].split("/comments/")[-1].split("/")[0],
+                            "title": title,
+                            "author": author,
+                            "url": card["url"],
+                            "selftext": selftext,
+                            "created_utc": 0.0,
+                        })
+        except Exception as exc:
+            logger.debug(f"[RedditClient] Arctic Shift UI scrape notice for r/{subreddit}: {exc}")
+        finally:
+            await pool.shutdown()
+        return results
+
     async def mine_hiring_leads(
         self,
         subreddits: Optional[List[str]] = None,
@@ -150,7 +282,11 @@ class RedditAutomationClient:
         seen_ids = set()
 
         for sub in targets:
-            raw_posts = self._fetch_subreddit_json(sub, limit=limit_per_sub)
+            raw_posts = await asyncio.to_thread(self._fetch_subreddit_json, sub, limit=limit_per_sub)
+            if not raw_posts:
+                raw_posts = await asyncio.to_thread(self._fetch_arctic_shift_json, sub, limit=limit_per_sub)
+            if not raw_posts:
+                raw_posts = await asyncio.to_thread(self._fetch_pullpush_json, sub, None, limit_per_sub)
             if not raw_posts:
                 raw_posts = await self._scrape_subreddit_dom(sub, limit=limit_per_sub)
 
@@ -164,8 +300,8 @@ class RedditAutomationClient:
                 selftext = str(p.get("selftext", ""))
                 combined_text = f"{title} {selftext}".lower()
 
-                # In r/forhire, only match posts tagged [Hiring]
-                if sub.lower() in ("forhire", "freelance_forhire") and "[for hire]" in combined_text:
+                # Filter out self-promoters / [For Hire] sellers
+                if SELLER_PROMO_REGEX.search(combined_text):
                     continue
 
                 matched = [kw for kw in kw_list if kw in combined_text]

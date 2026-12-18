@@ -20,6 +20,7 @@ class BasePersistencePipeline:
     def __init__(self, output_path: str = "scraped_output.ndjson") -> None:
         self.output_path = output_path
         self.buffer: List[Dict[str, Any]] = []
+        self._flush_lock = asyncio.Lock()
 
     def open(self) -> None:
         logger.info(f"BasePersistencePipeline: Opening local output target at {self.output_path}")
@@ -32,14 +33,19 @@ class BasePersistencePipeline:
 
     async def flush(self) -> None:
         """Performs non-blocking bulk writes to DB or NDJSON via thread pools."""
-        if not self.buffer:
-            return
+        async with self._flush_lock:
+            if not self.buffer:
+                return
 
-        records_to_write = list(self.buffer)
-        self.buffer.clear()
+            records_to_write = list(self.buffer)
+            self.buffer.clear()
 
-        # Offload file I/O blocking operation to executor thread to eliminate event loop starvation
-        await asyncio.to_thread(self._sync_write, records_to_write)
+            # Offload file I/O blocking operation to executor thread to eliminate event loop starvation
+            try:
+                await asyncio.to_thread(self._sync_write, records_to_write)
+            except Exception:
+                self.buffer = records_to_write + self.buffer
+                raise
 
     def _sync_write(self, records: List[Dict[str, Any]]) -> None:
         logger.info(f"BasePersistencePipeline: Appending {len(records)} records to NDJSON...")

@@ -100,11 +100,12 @@ class CognitiveKeystrokeEngine:
 
             if char.lower() in self.ADJACENT_KEYS and self._rng.random() < self.typo_probability:
                 wrong_char = self._rng.choice(self.ADJACENT_KEYS[char.lower()])
+                w_code, w_kc = self._resolve_keycode(wrong_char)
                 plan.append({
                     'action': 'type',
                     'key': wrong_char,
-                    'code': f"Key{wrong_char.upper()}" if wrong_char.isalpha() else "Digit1",
-                    'keyCode': ord(wrong_char.upper()) if wrong_char.isalpha() else 49,
+                    'code': w_code,
+                    'keyCode': w_kc,
                     'delay': self._rng.weibullvariate(1.5, 2.0) * 0.04,
                     'is_typo': True
                 })

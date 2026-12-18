@@ -79,7 +79,7 @@ def test_auth_config_immutability():
 @pytest.mark.asyncio
 async def test_async_api_client_auth_headers_sent():
     auth = AuthConfig(bearer_token="bearer-xyz", custom_headers={"X-Client": "BP"})
-    client = AsyncApiClient(auth_config=auth)
+    client = AsyncApiClient(auth_config=auth, use_curl_cffi=False)
 
     with unittest.mock.patch("urllib.request.build_opener") as mock_opener_builder:
         mock_opener = unittest.mock.MagicMock()
@@ -109,8 +109,8 @@ async def test_async_api_client_auth_cache_isolation():
     auth1 = AuthConfig(bearer_token="token-user-A")
     auth2 = AuthConfig(bearer_token="token-user-B")
 
-    client1 = AsyncApiClient(auth_config=auth1)
-    client2 = AsyncApiClient(auth_config=auth2)
+    client1 = AsyncApiClient(auth_config=auth1, use_curl_cffi=False)
+    client2 = AsyncApiClient(auth_config=auth2, use_curl_cffi=False)
 
     with unittest.mock.patch("urllib.request.build_opener") as mock_opener_builder:
         mock_opener = unittest.mock.MagicMock()
@@ -145,7 +145,7 @@ async def test_async_api_client_proxy_pool_integration():
     pool = ProxyPool()
     node = pool.add_proxy(host="10.0.0.1", port=8080, protocol=ProxyProtocol.HTTP)
 
-    client = AsyncApiClient(proxy_pool=pool)
+    client = AsyncApiClient(proxy_pool=pool, use_curl_cffi=False)
 
     with unittest.mock.patch("urllib.request.build_opener") as mock_opener_builder:
         mock_opener = unittest.mock.MagicMock()
@@ -166,7 +166,7 @@ async def test_async_api_client_proxy_pool_integration():
 async def test_async_api_client_proxy_pool_failure_recording():
     pool = ProxyPool()
     node = pool.add_proxy(host="10.0.0.1", port=8080, protocol=ProxyProtocol.HTTP)
-    client = AsyncApiClient(proxy_pool=pool)
+    client = AsyncApiClient(proxy_pool=pool, use_curl_cffi=False)
 
     with unittest.mock.patch("urllib.request.build_opener") as mock_opener_builder:
         mock_opener = unittest.mock.MagicMock()
@@ -187,7 +187,7 @@ async def test_async_api_client_proxy_pool_failure_recording():
 async def test_async_api_client_circuit_breaker_open_rejection():
     cb_cfg = CircuitBreakerConfig(failure_threshold=2, recovery_timeout=60.0)
     cb = CircuitBreaker(config=cb_cfg)
-    client = AsyncApiClient(circuit_breaker=cb)
+    client = AsyncApiClient(circuit_breaker=cb, use_curl_cffi=False)
 
     with unittest.mock.patch("urllib.request.build_opener") as mock_opener_builder:
         mock_opener = unittest.mock.MagicMock()

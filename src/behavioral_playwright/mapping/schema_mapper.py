@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import time
+import types
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Set, Tuple, Type, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Type, Union, get_args, get_origin
 from urllib.parse import urlparse
 
 from behavioral_playwright.exceptions import AmbiguityError, ExtractionError, MappingError
@@ -319,6 +320,7 @@ class PageSchemaMapper:
                 const ariaLabel = el.getAttribute('aria-label') || '';
                 const role = el.getAttribute('role') || '';
                 const src = el.src || el.getAttribute('src') || '';
+                const alt = el.getAttribute('alt') || '';
                 const href = el.href || el.getAttribute('href') || '';
                 const value = el.value !== undefined ? el.value : '';
 
@@ -334,6 +336,7 @@ class PageSchemaMapper:
                     text: text,
                     value: value,
                     src: src,
+                    alt: alt,
                     href: href,
                     id: id,
                     className: className,
@@ -638,14 +641,15 @@ class PageSchemaMapper:
         if value is None:
             return None
 
-        # Check typing.Optional
-        type_str = str(target_type)
-        if "Optional[" in type_str or "Union[" in type_str:
-            # Extract underlying type if possible
-            if hasattr(target_type, "__args__"):
-                args = [a for a in target_type.__args__ if a is not type(None)]
-                if args:
-                    target_type = args[0]
+        origin = get_origin(target_type)
+        if origin is Union or origin is types.UnionType:
+            args = [a for a in get_args(target_type) if a is not type(None)]
+            if args:
+                target_type = args[0]
+        elif hasattr(target_type, "__args__") and ("Optional[" in str(target_type) or "Union[" in str(target_type)):
+            args = [a for a in target_type.__args__ if a is not type(None)]
+            if args:
+                target_type = args[0]
 
         if target_type in (Decimal, "Decimal"):
             return parse_price(str(value))

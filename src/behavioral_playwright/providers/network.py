@@ -135,11 +135,20 @@ class CurlCffiProvider:
                 if proxy:
                     retry_handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
                 retry_opener = urllib.request.build_opener(*retry_handlers)
-                with retry_opener.open(req, timeout=timeout) as resp:
-                    body_bytes = resp.read()
-                    body_text = body_bytes.decode("utf-8", errors="replace")
-                    status_code = int(resp.status)
-                    resp_headers = dict(resp.headers)
+                try:
+                    with retry_opener.open(req, timeout=timeout) as resp:
+                        body_bytes = resp.read()
+                        body_text = body_bytes.decode("utf-8", errors="replace")
+                        status_code = int(resp.status)
+                        resp_headers = dict(resp.headers)
+                except urllib.error.HTTPError as http_exc:
+                    try:
+                        body_bytes = http_exc.read() if http_exc.fp is not None else b""
+                        body_text = body_bytes.decode("utf-8", errors="replace")
+                        status_code = int(http_exc.code)
+                        resp_headers = dict(http_exc.headers or {})
+                    finally:
+                        http_exc.close()
             else:
                 raise
         elapsed_ms = (time.perf_counter() - start_t) * 1000.0

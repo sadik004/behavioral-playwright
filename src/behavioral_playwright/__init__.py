@@ -133,12 +133,15 @@ try:
             StealthRunner,
         )
     except ImportError:
-        from behavioral_evasion_suite.powerhand_master import (
-            PowerHandMaster,
-            PowerHandPlaywrightRunner,
-        )
-        StealthSuite = PowerHandMaster
-        StealthRunner = PowerHandPlaywrightRunner
+        try:
+            from behavioral_evasion_suite.powerhand_master import (
+                PowerHandMaster,
+                PowerHandPlaywrightRunner,
+            )
+            StealthSuite = PowerHandMaster
+            StealthRunner = PowerHandPlaywrightRunner
+        except ImportError:
+            pass
 
     from behavioral_playwright.crawling.service import CrawlingService, VeilEngine
 

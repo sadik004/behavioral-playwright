@@ -102,11 +102,12 @@ class UniversalPaginationEngine:
             attrs_raw = m_btn.group(2)
             btn_id = re.search(r"""id=["']([^"']+)["']""", attrs_raw, re.I)
             btn_cls = re.search(r"""class=["']([^"']+)["']""", attrs_raw, re.I)
-            if btn_id:
-                selector = f"{tag}#{btn_id.group(1)}"
-            elif btn_cls:
-                first_cls = btn_cls.group(1).split()[0]
-                selector = f"{tag}.{first_cls}"
+            btn_id_val = btn_id.group(1).strip() if btn_id else ""
+            cls_tokens = btn_cls.group(1).split() if btn_cls else []
+            if btn_id_val:
+                selector = f"{tag}#{btn_id_val}"
+            elif cls_tokens:
+                selector = f"{tag}.{cls_tokens[0]}"
             else:
                 selector = f"{tag}:has-text('{m_btn.group(3).strip()}')"
             return PaginationPlan(
@@ -171,9 +172,8 @@ class UniversalPaginationEngine:
         q = dict(parse_qsl(parts.query))
         cur_page = int(q.get("page", "1")) if q.get("page", "1").isdigit() else 1
         target_page = cur_page + 1
-        pattern = re.compile(rf"""href=["']([^"']*?[?&]page={target_page}(?:[&#"']|$))""", re.I)
+        pattern = re.compile(rf"""href=["']([^"']*?[?&]page={target_page}(?:(?=[&#])[^"']*)?)["']""", re.I)
         m = pattern.search(html)
         if m:
-            href = m.group(1).rstrip("\"'")
-            return canonicalize_url(href, base_url=current_url)
+            return canonicalize_url(m.group(1), base_url=current_url)
         return None

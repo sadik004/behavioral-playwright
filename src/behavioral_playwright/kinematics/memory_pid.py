@@ -40,8 +40,10 @@ class ResolvedChromiumMemoryPIDController:
         if self.first_run:
             derivative = 0.0
             self.first_run = False
-        else:
+        elif dt > 0:
             derivative = (error - self.prev_error) / dt
+        else:
+            derivative = 0.0
             
         output_signal = (self.kp * error) + (self.ki * self.integral) + (self.kd * derivative)
         self.prev_error = error
@@ -76,6 +78,7 @@ class ResolvedChromiumMemoryPIDController:
             raw_page = getattr(page_or_session, "raw_page", page_or_session)
             context = getattr(raw_page, "context", None)
             if context is not None and hasattr(context, "new_cdp_session"):
+                cdp = None
                 try:
                     cdp = await context.new_cdp_session(raw_page)
                     await cdp.send("HeapProfiler.enable")
@@ -83,6 +86,12 @@ class ResolvedChromiumMemoryPIDController:
                     cdp_reclaimed = True
                 except Exception as exc:
                     logger.debug(f"CDP HeapProfiler GC sweep skipped: {exc}")
+                finally:
+                    if cdp is not None and hasattr(cdp, "detach"):
+                        try:
+                            await cdp.detach()
+                        except Exception as detach_exc:
+                            logger.debug(f"CDP detach skipped: {detach_exc}")
 
         return {
             "python_gc_objects_collected": uncollected,

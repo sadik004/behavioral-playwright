@@ -291,13 +291,11 @@ class GraphQLQueryComplexityAuditor:
         block strings, comments, and string literals.
         """
         raw = str(query_string or "")
-        # 1. Strip triple-quoted block strings
-        no_block_strings = re.sub(r'"""[\s\S]*?"""', '""', raw)
-        no_block_strings = re.sub(r"'''[\s\S]*?'''", '""', no_block_strings)
-        # 2. Strip single line comments
-        no_comments = re.sub(r'#.*$', '', no_block_strings, flags=re.MULTILINE)
-        # 3. Strip standard string literals
-        clean_query = re.sub(r'"(?:\\.|[^"\\])*"', '""', no_comments)
+        clean_query = re.sub(
+            r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|#[^\n]*',
+            '',
+            raw,
+        )
 
         max_depth = 0
         current_depth = 0
@@ -433,7 +431,8 @@ class MasterGraphQLDeepLogicEngine:
         """Executes full audit conforming to SecurityAuditorProtocol."""
         if isinstance(target, str) and (target.startswith("http://") or target.startswith("https://")):
             self.target_url = target
-        return await self.run_full_graphql_audit()
+        context = kwargs.get("context") or (target if hasattr(target, "request") else None)
+        return await self.run_full_graphql_audit(context=context)
 
     def _record_finding(self, finding: Dict[str, Any]):
         """Deduplicates and records audit findings."""
@@ -484,7 +483,9 @@ class MasterGraphQLDeepLogicEngine:
                         })
             finally:
                 try:
-                    await route.continue_()
+                    res = route.continue_()
+                    if asyncio.iscoroutine(res):
+                        await res
                 except Exception as exc:
                     logger.debug(f"GraphQLSecurityAuditor: Route continue skipped/failed: {exc}")
 

@@ -48,6 +48,8 @@ class PAANode(BaseModel):
     def normalize_url(cls, v: str) -> str:
         if isinstance(v, str) and v:
             v_clean = v.strip()
+            if not v_clean:
+                return ""
             if not v_clean.startswith(("http://", "https://")):
                 return f"https://{v_clean}"
             return v_clean

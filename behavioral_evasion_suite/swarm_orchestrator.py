@@ -21,6 +21,7 @@ class MultiTabSwarmOrchestrator:
 
         async def worker_tab(task_info: Dict[str, Any]):
             url = task_info.get("url")
+            ctx = None
             try:
                 ctx = await browser_instance.new_context()
                 page = await ctx.new_page()
@@ -28,9 +29,14 @@ class MultiTabSwarmOrchestrator:
                 await asyncio.sleep(0.5)
                 title = await page.title()
                 res = {"url": url, "status": "success", "title": title}
-                await ctx.close()
             except Exception as e:
                 res = {"url": url, "status": "error", "error": str(e)}
+            finally:
+                if ctx is not None:
+                    try:
+                        await ctx.close()
+                    except Exception:
+                        pass
             return res
 
         for i in range(0, len(tasks), self.max_tabs):

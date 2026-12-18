@@ -52,13 +52,22 @@ class StealthPage:
         """
         Executes a Newtonian inertial scroll trajectory with deceleration curves and micro-adjustments.
         """
-        return await human_scroll(self._raw_page, delta_y=delta_y, duration_s=duration_s)
+        current_y = 0
+        try:
+            current_y = int(await self._raw_page.evaluate("() => window.scrollY || window.pageYOffset || 0") or 0)
+        except Exception:
+            current_y = 0
+        return await human_scroll(
+            self._raw_page,
+            target_y=int(current_y + delta_y),
+            duration_ms=int(duration_s * 1000),
+        )
 
     async def cognitive_pause(self, min_seconds: float = 0.8, max_seconds: float = 2.5):
         """
         Executes a log-normal statistical reading pause simulating human cognitive comprehension.
         """
-        return await cognitive_reading_pause(min_seconds, max_seconds)
+        return await cognitive_reading_pause(min_ms=min_seconds * 1000.0, max_ms=max_seconds * 1000.0)
 
     async def extract_compact_dom(self) -> Dict[str, Any]:
         """
@@ -102,51 +111,65 @@ class StealthBrowser:
         """Starts the browser instance and returns a hardened StealthPage."""
         self._pw = await async_playwright().start()
 
-        launch_args = [
-            "--disable-blink-features=AutomationControlled",
-            "--disable-infobars",
-            "--no-first-run",
-            "--no-service-autorun",
-            "--password-store=basic"
-        ]
+        try:
+            launch_args = [
+                "--disable-blink-features=AutomationControlled",
+                "--disable-infobars",
+                "--no-first-run",
+                "--no-service-autorun",
+                "--password-store=basic"
+            ]
 
-        proxy_dict = None
-        if self.config.proxy:
-            proxy_dict = {"server": self.config.proxy}
+            proxy_dict = None
+            if self.config.proxy:
+                proxy_dict = {"server": self.config.proxy}
 
-        self._browser = await self._pw.chromium.launch(
-            headless=self.config.headless,
-            args=launch_args,
-            proxy=proxy_dict
-        )
+            self._browser = await self._pw.chromium.launch(
+                headless=self.config.headless,
+                args=launch_args,
+                proxy=proxy_dict
+            )
 
-        context_options = {
-            "viewport": self.config.viewport,
-            "locale": self.config.locale,
-            "timezone_id": self.config.timezone_id
-        }
+            context_options = {
+                "viewport": self.config.viewport,
+                "locale": self.config.locale,
+                "timezone_id": self.config.timezone_id
+            }
 
-        self._context = await self._browser.new_context(**context_options)
-        raw_page = await self._context.new_page()
+            self._context = await self._browser.new_context(**context_options)
+            raw_page = await self._context.new_page()
 
-        # Apply hardened shields via UnifiedQuantumFacade
-        await self.facade.browser.harden_page(raw_page)
+            # Apply hardened shields via UnifiedQuantumFacade
+            await self.facade.browser.harden_page(raw_page)
 
-        self._page = StealthPage(raw_page, self.facade, self.config)
-        logger.info(f"StealthBrowser initialized successfully with preset '{self.config.preset}'")
-        return self._page
+            self._page = StealthPage(raw_page, self.facade, self.config)
+            logger.info(f"StealthBrowser initialized successfully with preset '{self.config.preset}'")
+            return self._page
+        except Exception:
+            await self.close()
+            raise
 
     async def close(self):
         """Gracefully closes page, context, browser, and playwright handles."""
-        try:
-            if self._context:
+        if self._context:
+            try:
                 await self._context.close()
-            if self._browser:
+            except Exception as e:
+                logger.debug(f"Error closing StealthBrowser context: {e}")
+        if self._browser:
+            try:
                 await self._browser.close()
-            if self._pw:
+            except Exception as e:
+                logger.debug(f"Error closing StealthBrowser browser: {e}")
+        if self._pw:
+            try:
                 await self._pw.stop()
-        except Exception as e:
-            logger.debug(f"Error during StealthBrowser shutdown: {e}")
+            except Exception as e:
+                logger.debug(f"Error stopping StealthBrowser playwright: {e}")
+        self._context = None
+        self._browser = None
+        self._pw = None
+        self._page = None
 
     async def __aenter__(self) -> StealthPage:
         return await self.start()

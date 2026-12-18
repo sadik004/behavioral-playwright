@@ -151,11 +151,16 @@ class _BlockTreeBuilder(HTMLParser):
                 self._skip_depth += 1
             return
 
-        attr_d = {k.lower(): (v or "") for k, v in attrs if k and k.lower() in self._SEMANTIC_ATTRS}
-        if attr_d.get("style") and "display:none" in attr_d["style"].replace(" ", "").lower():
+        raw_style = ""
+        for k, v in attrs:
+            if k and k.lower() == "style" and v:
+                raw_style = v
+                break
+        if raw_style and "display:none" in raw_style.replace(" ", "").lower():
             if not is_void:
                 self._skip_depth += 1
             return
+        attr_d = {k.lower(): (v or "") for k, v in attrs if k and k.lower() in self._SEMANTIC_ATTRS}
 
         if t in self._BLOCK_BOUNDARY_TAGS:
             self._flush()

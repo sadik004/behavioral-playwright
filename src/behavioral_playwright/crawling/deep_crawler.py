@@ -121,12 +121,18 @@ class PersistentFrontierQueue:
     """
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        from .frontier import PriorityCrawlFrontier
+
         self.db_path = str(db_path)
         self._is_memory = self.db_path == ":memory:" or self.db_path.startswith("file::memory:")
         self._mem_conn: Optional[sqlite3.Connection] = None
         if self._is_memory:
             self._mem_conn = sqlite3.connect(self.db_path, check_same_thread=False)
             self._mem_conn.row_factory = sqlite3.Row
+        self._frontier = PriorityCrawlFrontier(
+            max_depth=100,
+            db_path=None if self._is_memory else self.db_path,
+        )
         self._init_schema()
 
     @contextlib.contextmanager
@@ -165,6 +171,7 @@ class PersistentFrontierQueue:
 
     def enqueue_if_new(self, url: str, depth: int, priority_score: float, parent_score: float = 1.0) -> bool:
         canon = canonicalize_url(url)
+        self._frontier.push(canon, depth=depth, parent_score=parent_score)
         with self._session() as conn:
             row = conn.execute(
                 "SELECT status FROM crawl_frontier_checkpoint WHERE url = ?",
@@ -183,7 +190,33 @@ class PersistentFrontierQueue:
         return True
 
     def mark_status(self, url: str, status: str) -> None:
+        from .frontier import FrontierItem
+
         canon = canonicalize_url(url)
+        if (
+            self._frontier._task_queue is not None
+            and self._frontier._meta_db_path is not None
+        ):
+            conn_f = self._frontier._connect_meta()
+            try:
+                row = conn_f.execute(
+                    "SELECT id FROM tasks WHERE url = ? ORDER BY id DESC LIMIT 1",
+                    (canon,),
+                ).fetchone()
+            finally:
+                conn_f.close()
+            if row is not None:
+                task_id = int(row[0])
+                item = FrontierItem(
+                    sort_key=0.0,
+                    seq=task_id,
+                    url=canon,
+                    task_id=task_id,
+                )
+                if status == "COMPLETED":
+                    self._frontier.mark_completed(item)
+                elif status == "FAILED":
+                    self._frontier.mark_failed(item)
         with self._session() as conn:
             conn.execute(
                 "UPDATE crawl_frontier_checkpoint SET status = ?, updated_at = ? WHERE url = ?",
@@ -205,6 +238,7 @@ class PersistentFrontierQueue:
             return [r["url"] for r in rows]
 
     def close(self) -> None:
+        self._frontier.close()
         if self._mem_conn is not None:
             self._mem_conn.close()
             self._mem_conn = None

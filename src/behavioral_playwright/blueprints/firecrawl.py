@@ -120,6 +120,7 @@ class FirecrawlReplacementBlueprint:
     ) -> Dict[str, Any]:
         """Performs crash-resilient multi-page crawl with checkpoint store."""
         fmts = formats or ["markdown"]
+        scrape_fmts = fmts if "html" in fmts else [*fmts, "html"]
         visited_urls: List[str] = []
         queue = [start_url]
         pages_data: List[Dict[str, Any]] = []
@@ -130,11 +131,16 @@ class FirecrawlReplacementBlueprint:
                 continue
 
             visited_urls.append(current)
-            scrape_res = await self.scrape(current, formats=fmts)
-            pages_data.append(scrape_res.get("data", {}))
+            scrape_res = await self.scrape(current, formats=scrape_fmts)
+            page_data = scrape_res.get("data", {})
 
-            # Extract child links if needed
-            body = scrape_res.get("data", {}).get("html", "")
+            # Extract child links before optionally stripping internal html
+            body = page_data.get("html", "") if isinstance(page_data, dict) else ""
+            if "html" not in fmts and isinstance(page_data, dict):
+                page_data = dict(page_data)
+                page_data.pop("html", None)
+            pages_data.append(page_data)
+
             links = re.findall(r'href=["\'](http[^"\']+)["\']', body)
             for link in links:
                 if link not in visited_urls and link not in queue:

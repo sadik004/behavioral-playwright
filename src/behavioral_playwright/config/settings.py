@@ -31,6 +31,7 @@ class BrowserConfig:
         args: Optional[List[str]] = None,
         allow_media: bool = False,
         channel: Optional[str] = None,
+        extra_options: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> None:
         self.headless = headless
@@ -43,7 +44,9 @@ class BrowserConfig:
         self.args = list(args) if args is not None else []
         self.allow_media = allow_media
         self.channel = channel
-        self.extra_options = kwargs
+        merged_extra = dict(extra_options) if extra_options is not None else {}
+        merged_extra.update(kwargs)
+        self.extra_options = merged_extra
 
 
 @dataclass
@@ -149,6 +152,7 @@ class AutomationConfig:
     circuit_breaker: CircuitBreakerConfig = field(default_factory=CircuitBreakerConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     humanize: bool = True
+    api_cache_db_path: Optional[str] = None
 
     def __init__(
         self,
@@ -159,6 +163,7 @@ class AutomationConfig:
         auth: Optional[AuthConfig] = None,
         headless: Optional[bool] = None,
         humanize: bool = True,
+        api_cache_db_path: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
         if browser is not None:
@@ -172,3 +177,4 @@ class AutomationConfig:
         self.circuit_breaker = circuit_breaker or CircuitBreakerConfig()
         self.auth = auth or AuthConfig()
         self.humanize = humanize
+        self.api_cache_db_path = api_cache_db_path

@@ -164,10 +164,11 @@ async def human_click(page, selector: str, master: Optional[PowerHandMaster] = N
 async def human_type(page, selector: str, text: str, master: Optional[PowerHandMaster] = None):
     """Executes cognitive keystroke typing with Weibull distributed inter-key latency."""
     if hasattr(page, "type"):
-        candidates = []
+        candidates = [s.strip() for s in selector.split(",") if s.strip() and not s.strip().startswith("text=")]
         if "input" in selector.lower():
-            candidates.extend(["input", "textarea"])
-        candidates.extend([s.strip() for s in selector.split(",") if not s.strip().startswith("text=")])
+            for fb in ("input", "textarea"):
+                if fb not in candidates:
+                    candidates.append(fb)
         for cand in candidates:
             try:
                 await page.type(cand, text, delay=50, timeout=1500)

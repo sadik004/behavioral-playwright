@@ -28,6 +28,16 @@ from behavioral_playwright.integrations.extensions import IntegrationExtensions
 
 T = TypeVar("T")
 
+
+class _FallbackNamespace:
+    """Graceful fallback placeholder when an optional subsystem fails to import."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise ProviderUnavailableError(f"Optional subsystem unavailable for attribute '{name}'")
+
+    async def close(self) -> None:
+        return None
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,6 +104,26 @@ class WebNamespace:
         except AttributeError:
             raise AttributeError(
                 f"{type(self).__name__!s} has no attribute {name!r}") from None
+
+    def create_frontier(
+        self,
+        target_query: Optional[str] = None,
+        max_depth: int = 4,
+        db_path: Optional[str] = None,
+        domain_blacklist: Optional[Any] = None,
+    ) -> Any:
+        """Creates a persistent PriorityCrawlFrontier reusing bp.infrastructure task queue when available."""
+        bp = self._bp_ref()
+        task_queue = None
+        if db_path and bp is not None and hasattr(bp, "infrastructure"):
+            task_queue = bp.infrastructure.get_task_queue(str(db_path))
+        return self._crawler.create_frontier(
+            target_query=target_query,
+            max_depth=max_depth,
+            db_path=db_path,
+            task_queue=task_queue,
+            domain_blacklist=domain_blacklist,
+        )
 
     def _default_scrape_fn(self) -> Callable[[str, Optional[Dict[str, Any]]],
                                              Coroutine[Any, Any, Any]]:
@@ -175,6 +205,7 @@ class WebNamespace:
 
     def set_rate_limit(self, rpm: int) -> None:
         self.rate_limit_rpm = max(1, rpm)
+        self._crawler.set_rate_limit(self.rate_limit_rpm)
 
 
 class InfrastructureNamespace:
@@ -188,6 +219,10 @@ class InfrastructureNamespace:
         if uri_or_path not in self._queues:
             self._queues[uri_or_path] = create_task_queue(uri_or_path)
         return self._queues[uri_or_path]
+
+    def get_task_queue(self, uri_or_path: str = "bp_tasks.db") -> Any:
+        """Public accessor returning or creating a task queue for the given URI/path."""
+        return self._get_queue(uri_or_path)
 
     def init_queue(self, db_path: str = "bp_tasks.db") -> None:
         queue = self._get_queue(db_path)
@@ -659,7 +694,7 @@ class StorageNamespace:
 class ApiNamespace:
     """Optimized async API client with connection pooling, caching, proxy pool, and resilience."""
 
-    def __init__(self, bp: Optional[Any] = None) -> None:
+    def __init__(self, bp: Optional[Any] = None, cache_db_path: Optional[str] = None) -> None:
         try:
             from behavioral_playwright.api.client import AsyncApiClient
             from behavioral_playwright.resilience.circuit_breaker import CircuitBreaker
@@ -670,12 +705,13 @@ class ApiNamespace:
         proxy_pool = getattr(getattr(bp, "proxy", None), "pool", None)
         circuit_breaker = CircuitBreaker(bp.config.circuit_breaker) if bp else None
         auth_config = bp.config.auth if bp else None
-
+        resolved_cache_db = cache_db_path or (getattr(bp.config, "api_cache_db_path", None) if bp else None)
 
         self.client = AsyncApiClient(
             proxy_pool=proxy_pool,
             circuit_breaker=circuit_breaker,
             auth_config=auth_config,
+            cache_db_path=resolved_cache_db,
         )
 
     async def get(self, url: str, **kwargs: Any) -> Any:
@@ -684,8 +720,21 @@ class ApiNamespace:
     async def post(self, url: str, data: Optional[Any] = None, **kwargs: Any) -> Any:
         return await self.client.post(url, data=data, **kwargs)
 
+    async def put(self, url: str, data: Optional[Any] = None, **kwargs: Any) -> Any:
+        return await self.client.put(url, data=data, **kwargs)
+
+    async def delete(self, url: str, **kwargs: Any) -> Any:
+        return await self.client.delete(url, **kwargs)
+
+    async def batch_request(self, requests: List[Dict[str, Any]]) -> Any:
+        return await self.client.batch_request(requests)
+
     async def request(self, method: str, url: str, **kwargs: Any) -> Any:
         return await self.client.request(method, url, **kwargs)
+
+    async def close(self) -> None:
+        if hasattr(self.client, "close"):
+            await self.client.close()
 
 
 class AINamespace:
@@ -717,7 +766,11 @@ class AINamespace:
 
     async def heal(self, selector: str) -> Any:
         if self._bp and getattr(self._bp, "page", None):
-            return await self._bp.page.resolve_selector(selector)
+            page = self._bp.page
+            if callable(getattr(page, "resolve", None)):
+                return await page.resolve(selector)
+            if callable(getattr(page, "resolve_selector", None)):
+                return await page.resolve_selector(selector)
         return {"selector": selector, "strategy": "exact"}
 
     def re_rank(self, query: str, documents: List[str]) -> List[Dict[str, Any]]:
@@ -1359,6 +1412,7 @@ class BP:
         # Domain namespaces (lazy DB paths are caller-managed)
         self.web = WebNamespace(bp=self)
         self.web._bp = self
+        self.crawling = self.web
         self.infrastructure = InfrastructureNamespace()
         self.observability = ObservabilityNamespace()
         self.network = NetworkNamespace()
@@ -1489,8 +1543,8 @@ class BP:
             return await self.page.keyboard.type(text, delay_ms=delay_ms, humanize=humanize)
         return await self.page.keyboard.type(selector_or_text, delay_ms=delay_ms, humanize=humanize)
 
-    async def open(self, url: str) -> None:
-        """Navigates to the specified URL."""
+    async def open(self, url: str) -> Any:
+        """Navigates to the specified URL and returns the underlying navigation response."""
         is_dead = not self.page or getattr(self.page, "is_closed", lambda: False)()
         if not is_dead and hasattr(self.page, "raw_page"):
             raw = self.page.raw_page
@@ -1502,20 +1556,21 @@ class BP:
             await self.boot()
         if self.page:
             try:
-                await self.page.goto(url)
+                return await self.page.goto(url)
             except Exception as exc:
                 if "send" in str(exc) or "closed" in str(exc).lower():
                     logger.debug("Page channel dead; re-booting session: %s", exc)
                     await self.close()
                     await self.boot()
                     if self.page:
-                        await self.page.goto(url)
+                        return await self.page.goto(url)
                 else:
                     raise
+        return None
 
-    async def goto(self, url: str) -> None:
+    async def goto(self, url: str) -> Any:
         """Alias for open()."""
-        await self.open(url)
+        return await self.open(url)
 
     async def scrape(self, url_or_html: str, schema: Any = None,
                      options: Optional[Dict[str, Any]] = None) -> Any:
@@ -1541,12 +1596,16 @@ class BP:
     async def extract(self, target: str = "links", container_selector: Optional[str] = None,
                       schema: Any = None, options: Optional[Dict[str, Any]] = None) -> Any:
         """Extracts structured data from the DOM or an arbitrary URL/HTML via schema."""
-        if str(target).startswith("http://") or str(target).startswith("https://") or schema is not None:
+        target_str = str(target)
+        target_lower = target_str.strip().lower()
+        is_url_or_html = (
+            target_str.startswith(("http://", "https://"))
+            or target_str.strip().startswith("<")
+        )
+        if is_url_or_html or (schema is not None and target_lower != "cards"):
             return await self.ai.extract(target, schema=schema, options=options)
         if not self.page:
             raise RuntimeError("BP is not booted. Call bp.boot() first.")
-        
-        target_lower = str(target).lower()
         if target_lower == "links":
             return await self.page.extract_links(container_selector)
         elif target_lower == "articles":
@@ -1736,6 +1795,8 @@ class BP:
         if self.session:
             await self.session.close()
             self.session = None
+        if getattr(self, "api", None) is not None and hasattr(self.api, "close"):
+            await self.api.close()
 
     async def __aenter__(self) -> "BP":
         await self.boot()

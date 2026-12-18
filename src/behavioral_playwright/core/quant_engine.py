@@ -27,14 +27,12 @@ class SanitizedLogFormatter(logging.Formatter):
         sanitized = self.AUTH_HEADER_REGEX.sub(r"\1Bearer *****", sanitized)
         return sanitized
 
-# Setup root logging with the Sanitized Log Formatter
-root_logger = logging.getLogger()
-handler = logging.StreamHandler(sys.stdout)
-handler.setFormatter(SanitizedLogFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-root_logger.handlers = [handler]
-root_logger.setLevel(logging.INFO)
-
 logger = logging.getLogger("BehavioralPlaywright.EnterpriseV13")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(SanitizedLogFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
 
 # =====================================================================
 # V8 ENGINE NATIVE toString() OVERRIDE IIFE WEAKMAP CLOSURE (Patch 1 & 4)
@@ -378,13 +376,21 @@ class ContextRotator:
         if self.current_context is None or self.request_count >= self.recycle_threshold:
             if self.current_context is not None:
                 logger.info("ContextRotator: Session threshold reached. V8 caches cleared and Context rotated smoothly.")
+                cdp = None
                 try:
-                    pages = await self.current_context.pages()
+                    raw_pages = self.current_context.pages
+                    pages = await raw_pages() if callable(raw_pages) else list(raw_pages or [])
                     if pages:
                         cdp = await pages[0].context.new_cdp_session(pages[0])
                         await cdp.send("Network.clearBrowserCache")
                 except Exception as exc:
                     logger.debug(f"ContextRotator: Clearing CDP browser cache skipped/failed: {exc}")
+                finally:
+                    if cdp is not None and hasattr(cdp, "detach"):
+                        try:
+                            await cdp.detach()
+                        except Exception as detach_exc:
+                            logger.debug(f"ContextRotator: CDP detach skipped: {detach_exc}")
                 await self.current_context.close()
             
             if manager:
@@ -571,10 +577,15 @@ class QualitySentinel:
 
     def check_honeypots(self, element_metadata: Dict[str, Any]) -> bool:
         """Screens elements to identify display:none or zero-height honeypots."""
-        style = element_metadata.get("style", {}).get("display", "").lower()
-        opacity = float(element_metadata.get("style", {}).get("opacity", "1.0"))
-        height = float(element_metadata.get("boundingBox", {}).get("height", "10"))
-        width = float(element_metadata.get("boundingBox", {}).get("width", "10"))
+        if "boundingBox" in element_metadata and element_metadata.get("boundingBox") is None:
+            logger.warning("QualitySentinel: Detected visually hidden Honeypot element (boundingBox=None)!")
+            return True
+        style_dict = element_metadata.get("style") or {}
+        bbox_dict = element_metadata.get("boundingBox") or {}
+        style = str(style_dict.get("display") or "").lower()
+        opacity = float(style_dict.get("opacity") if style_dict.get("opacity") is not None else 1.0)
+        height = float(bbox_dict.get("height") if bbox_dict.get("height") is not None else 10.0)
+        width = float(bbox_dict.get("width") if bbox_dict.get("width") is not None else 10.0)
         
         if "none" in style or opacity == 0.0 or height <= 0 or width <= 0:
             logger.warning("QualitySentinel: Detected visually hidden Honeypot element!")
@@ -822,7 +833,7 @@ class VMASTDeobfuscator:
             val = int(arg_str, 16) if "0x" in arg_str else int(arg_str)
             if 0 <= val < len(string_array):
                 replaced_val = string_array[val]
-                logger.info(f"    ↳ VMASTDeobfuscator AST: Replaced CallExpression '{func_name}(' + arg_str + ') -> "' + replaced_val + '"'")
+                logger.info(f"    ↳ VMASTDeobfuscator AST: Replaced CallExpression '{func_name}({arg_str})' -> '{replaced_val}'")
                 return f'"{replaced_val}"'
             return match.group(0)
 
@@ -903,6 +914,7 @@ class BasePersistencePipeline:
     def __init__(self, output_path: str = "scraped_output.ndjson") -> None:
         self.output_path = output_path
         self.buffer: List[Dict[str, Any]] = []
+        self._flush_lock = asyncio.Lock()
 
     def open(self) -> None:
         logger.info(f"BasePersistencePipeline: Opening local output target at {self.output_path}")
@@ -913,11 +925,16 @@ class BasePersistencePipeline:
             await self.flush()
 
     async def flush(self) -> None:
-        if not self.buffer:
-            return
-        to_write = list(self.buffer)
-        self.buffer.clear()
-        await asyncio.to_thread(self._sync_write, to_write)
+        async with self._flush_lock:
+            if not self.buffer:
+                return
+            to_write = list(self.buffer)
+            self.buffer.clear()
+            try:
+                await asyncio.to_thread(self._sync_write, to_write)
+            except Exception:
+                self.buffer = to_write + self.buffer
+                raise
 
     def _sync_write(self, records: List[Dict[str, Any]]) -> None:
         logger.info(f"BasePersistencePipeline: Appending {len(records)} records to NDJSON...")
@@ -1106,8 +1123,18 @@ class EDGARPiTAligner:
         Enforces dual time horizons on corporate disclosures. 
         Ensures that 'knowledge_timestamp' matches the actual SEC public dissemination epoch.
         """
-        declared_epoch = filing_payload.get("period_of_report_epoch") # T_event
-        sec_dissemination_epoch = filing_payload.get("sec_dissemination_epoch") # T_knowledge
+        declared_epoch = (
+            filing_payload.get("period_of_report_epoch")
+            or filing_payload.get("period_end_ts")
+            or filing_payload.get("event_timestamp")
+        )
+        sec_dissemination_epoch = (
+            filing_payload.get("sec_dissemination_epoch")
+            or filing_payload.get("acceptance_ts")
+            or filing_payload.get("knowledge_timestamp")
+        )
+        if declared_epoch is None or sec_dissemination_epoch is None:
+            raise ValueError("Missing required temporal epochs: period_of_report_epoch and sec_dissemination_epoch.")
         
         if sec_dissemination_epoch < declared_epoch:
             logger.critical("EDGARPiTAligner: CRITICAL TEMPORAL ANOMALY! Dissemination timestamp is prior to the reporting period. Look-ahead leakage detected!")
@@ -1705,6 +1732,8 @@ class PITQuantEngine:
         try:
             import pandas as pd
             df = pd.DataFrame(scraped_events)
+            if df.empty:
+                return pd.DataFrame()
             
             # Timestamp standardisation
             df['event_time'] = pd.to_datetime(df['event_time'], utc=True)

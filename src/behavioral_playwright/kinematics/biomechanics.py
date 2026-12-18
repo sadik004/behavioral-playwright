@@ -124,7 +124,7 @@ class SaccadicMouseEngine:
             t = i / float(steps_ballistic - 1) if steps_ballistic > 1 else 1.0
             base_pt = ((1 - t) ** 2) * start + 2 * (1 - t) * t * control_point_1 + (t ** 2) * ballistic_target
             velocity_vec = 2 * (1 - t) * (control_point_1 - start) + 2 * t * (ballistic_target - control_point_1)
-            speed = float(np.linalg.norm(velocity_vec) / steps)
+            speed = float(np.linalg.norm(velocity_vec) / float(max(1, steps)))
 
             synthetic_elapsed = (i / float(max(1, steps))) * duration_s
             noise_x, noise_y = self.compute_human_noise(speed, synthetic_elapsed, rng=r)
@@ -152,7 +152,7 @@ class SaccadicMouseEngine:
             t = i / float(steps_corrective)
             base_pt = ((1 - t) ** 2) * corrective_start + 2 * (1 - t) * t * control_point_2 + (t ** 2) * target
             velocity_vec = 2 * (1 - t) * (control_point_2 - corrective_start) + 2 * t * (target - control_point_2)
-            speed = float(np.linalg.norm(velocity_vec) / steps)
+            speed = float(np.linalg.norm(velocity_vec) / float(max(1, steps)))
 
             step_index = steps_ballistic + i
             synthetic_elapsed = (step_index / float(max(1, steps))) * duration_s
@@ -512,12 +512,14 @@ def generate_newton_wheel_scroll(
     r = random.Random(seed)
     gamma = 4.2  # Newtonian damping coefficient
 
-    ts = np.linspace(0.0, duration_s, steps)
-    dt = duration_s / float(max(1, steps))
+    clamped_duration = max(0.0, duration_s)
+    safe_duration = clamped_duration if clamped_duration > 0.0 else 1.0
+    ts = np.linspace(0.0, clamped_duration, steps)
+    dt = clamped_duration / float(max(1, steps))
 
     raw_velocities = []
     for t in ts:
-        decay = math.exp(-gamma * (float(t) / duration_s))
+        decay = math.exp(-gamma * (float(t) / safe_duration))
         noise = r.uniform(0.85, 1.15)
         raw_velocities.append(max(0.01, decay * noise))
 

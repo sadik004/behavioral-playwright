@@ -1,0 +1,26 @@
+{
+  "tests/unit/test_browser_pool.py": {
+    "sha256": "502a335ef9bc159861193c10908244788c4bfc52ba3c7bbc5d2d8d8180d44944",
+    "size_bytes": "7414"
+  },
+  "tests/unit/test_capi_gtm_auditor.py": {
+    "sha256": "d10140090268cd85add87c6d38d146dd5adcc2931c2220d3fb711b47ebf27f09",
+    "size_bytes": "7572"
+  },
+  "tests/unit/test_checkout_funnel_verifier.py": {
+    "sha256": "af59df3e39d3194707106aa7f060931e13a5de678493c6b2e9607110c1f99f73",
+    "size_bytes": "11441"
+  },
+  "tests/unit/test_consent_mode_auditor.py": {
+    "sha256": "803baa918d54b37fe71d107025a014f9347d64350902f1280ab3628d83cee270",
+    "size_bytes": "10958"
+  },
+  "tests/unit/test_meta_ad_spy.py": {
+    "sha256": "41669a4083e5338c74571037c3715a3eb329df0a9b274cebb910f7322d5b9382",
+    "size_bytes": "8417"
+  },
+  "tests/unit/test_pitch_fix_generator.py": {
+    "sha256": "de7e78fdf6432337e0b2d0cf0e162681aa1d491ee6e495bd339f3de787fee822",
+    "size_bytes": "10351"
+  }
+}

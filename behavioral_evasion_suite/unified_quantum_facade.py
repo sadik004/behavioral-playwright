@@ -98,6 +98,75 @@ class BiometricKinematicsDomain:
         self.keystroke = CognitiveKeystrokeEngine()
         self.gaze = CognitiveGazePhysics()
 
+    async def human_click_coords(
+        self,
+        page: Any,
+        coords: Tuple[float, float],
+        click_count: int = 1,
+        button: str = "left",
+    ) -> None:
+        """Moves mouse along a biomechanical trajectory and clicks at `(x, y)`."""
+        tx, ty = float(coords[0]), float(coords[1])
+        trajectory = self.mouse.generate_trajectory(start=(0.0, 0.0), target_pos=(tx, ty), steps=25)
+        for pt in trajectory:
+            px, py = (pt[0], pt[1]) if isinstance(pt, (tuple, list)) else (pt.x, pt.y)
+            await page.mouse.move(px, py)
+        await page.mouse.click(tx, ty, click_count=click_count, button=button)
+
+    async def human_click(
+        self,
+        page: Any,
+        selector: str,
+        click_count: int = 1,
+        button: str = "left",
+    ) -> None:
+        """Clicks a selector using its bounding box trajectory or falls back to `page.click`."""
+        box = None
+        if hasattr(page, "locator"):
+            try:
+                box = await page.locator(selector).first.bounding_box()
+            except Exception:
+                box = None
+        if box and "x" in box and "y" in box:
+            cx = float(box["x"]) + float(box.get("width", 0.0)) / 2.0
+            cy = float(box["y"]) + float(box.get("height", 0.0)) / 2.0
+            await self.human_click_coords(page, (cx, cy), click_count=click_count, button=button)
+        else:
+            await page.click(selector, click_count=click_count, button=button)
+
+    async def human_type(
+        self,
+        page: Any,
+        selector: str,
+        text: str,
+        min_delay_ms: float = 35.0,
+        max_delay_ms: float = 120.0,
+    ) -> None:
+        """Focuses selector and types text using cognitive keystroke dynamics."""
+        await self.human_click(page, selector)
+        plan = self.keystroke.generate_human_keystroke_plan(text)
+        for ev in plan:
+            action = ev.get("action")
+            key = ev.get("key", "")
+            if action == "pause":
+                pause_s = float(ev.get("duration", ev.get("delay", 0.0)))
+                if pause_s > 0:
+                    await asyncio.sleep(pause_s)
+                continue
+            if action == "type" and key:
+                await page.keyboard.type(key)
+            elif action == "backspace":
+                await page.keyboard.press("Backspace")
+            if "delay" in ev:
+                raw_delay_s = float(ev["delay"])
+            else:
+                raw_delay_s = float(ev.get("delay_ms", min_delay_ms)) / 1000.0
+            min_s = min_delay_ms / 1000.0
+            max_s = max_delay_ms / 1000.0
+            clamped_s = max(min_s, min(max_s, raw_delay_s)) if max_delay_ms > 0 else raw_delay_s
+            if clamped_s > 0:
+                await asyncio.sleep(clamped_s)
+
 
 # -----------------------------------------------------------------------------
 # DOMAIN 4: DATA INTEGRITY & SECURITY GUARDS
@@ -313,21 +382,40 @@ class PersistentSessionManager:
         facade = facade or UnifiedQuantumFacade()
 
         playwright = await async_playwright().start()
-        launch_args = facade.network.network_spoofer.get_browser_network_launch_args()
+        browser = None
+        context = None
+        try:
+            launch_args = facade.network.network_spoofer.get_browser_network_launch_args()
 
-        browser = await playwright.chromium.launch(
-            headless=headless,
-            args=launch_args
-        )
+            browser = await playwright.chromium.launch(
+                headless=headless,
+                args=launch_args
+            )
 
-        ctx_opts = facade.orchestration.persona.anchor.get_playwright_context_options()
-        context = await browser.new_context(**ctx_opts)
+            ctx_opts = facade.orchestration.persona.anchor.get_playwright_context_options()
+            context = await browser.new_context(**ctx_opts)
 
-        # Inject consolidated Level 5+ scripts
-        all_scripts = facade.get_master_injection_script()
-        await context.add_init_script(all_scripts)
+            # Inject consolidated Level 5+ scripts
+            all_scripts = facade.get_master_injection_script()
+            await context.add_init_script(all_scripts)
 
-        page = await context.new_page()
+            page = await context.new_page()
+        except Exception:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+            try:
+                await playwright.stop()
+            except Exception:
+                pass
+            raise
         session = ActiveSession(session_id, profile_id, playwright, browser, context, page)
         self.sessions[session_id] = session
         return session

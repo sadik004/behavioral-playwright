@@ -208,9 +208,15 @@ class CSRRenderingDriftAuditor:
                 except Exception as exc:
                     logger.warning(f"[CSRDriftAuditor] Page navigation error: {exc}")
                     if hasattr(page, "content"):
-                        rendered_html = await page.content()
+                        try:
+                            rendered_html = await page.content()
+                        except Exception:
+                            rendered_html = ""
             elif hasattr(page, "content"):
-                rendered_html = await page.content()
+                try:
+                    rendered_html = await page.content()
+                except Exception:
+                    rendered_html = ""
         else:
             from behavioral_playwright.facade import BP
             async with BP() as bp:

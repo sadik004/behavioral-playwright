@@ -156,12 +156,46 @@ class SQLiteTaskQueue(BaseTaskQueue):
         self.db_path = db_path
         self.timeout = timeout
         self._lock = threading.Lock()
+        self._is_memory = self.db_path == ":memory:"
+        self._mem_conn: Optional[sqlite3.Connection] = None
+
+    def _acquire_conn(self, isolation_level: Any = "") -> sqlite3.Connection:
+        if self._is_memory:
+            if self._mem_conn is None:
+                self._mem_conn = sqlite3.connect(
+                    ":memory:",
+                    timeout=self.timeout,
+                    isolation_level=isolation_level,
+                    check_same_thread=False,
+                )
+            else:
+                self._mem_conn.isolation_level = isolation_level
+            return self._mem_conn
+        return sqlite3.connect(
+            self.db_path,
+            timeout=self.timeout,
+            isolation_level=isolation_level,
+            check_same_thread=False,
+        )
+
+    def _release_conn(self, conn: Optional[sqlite3.Connection]) -> None:
+        if conn is not None and not self._is_memory:
+            conn.close()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._mem_conn is not None:
+                try:
+                    self._mem_conn.close()
+                finally:
+                    self._mem_conn = None
 
     def init_queue(self) -> None:
         with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=self.timeout, check_same_thread=False)
+            conn = self._acquire_conn()
             try:
-                conn.execute("PRAGMA journal_mode=WAL;")
+                if not self._is_memory:
+                    conn.execute("PRAGMA journal_mode=WAL;")
                 conn.executescript(TASK_QUEUE_SCHEMA)
                 # Safe migration check for existing tables without leased_until column
                 cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks);").fetchall()]
@@ -169,7 +203,7 @@ class SQLiteTaskQueue(BaseTaskQueue):
                     conn.execute("ALTER TABLE tasks ADD COLUMN leased_until REAL DEFAULT 0.0;")
                 conn.commit()
             finally:
-                conn.close()
+                self._release_conn(conn)
 
     def push_task(
         self, url: str, operation: str, priority: int = 0, max_attempts: int = 8
@@ -178,7 +212,7 @@ class SQLiteTaskQueue(BaseTaskQueue):
             conn = None
             try:
                 with self._lock:
-                    conn = sqlite3.connect(self.db_path, timeout=self.timeout, check_same_thread=False)
+                    conn = self._acquire_conn()
                     cur = conn.execute(
                         "INSERT INTO tasks (url, operation, priority, created_at, leased_until)"
                         " VALUES (?, ?, ?, ?, 0.0)",
@@ -192,22 +226,18 @@ class SQLiteTaskQueue(BaseTaskQueue):
                     continue
                 raise
             finally:
-                if conn is not None:
-                    conn.close()
+                self._release_conn(conn)
         return 0
 
     def pop_task(self, max_attempts: int = 8) -> Optional[Dict[str, Any]]:
         for attempt in range(max_attempts):
-            conn = None
-            try:
-                with self._lock:
-                    conn = sqlite3.connect(
-                        self.db_path,
-                        timeout=self.timeout,
-                        isolation_level=None,
-                        check_same_thread=False,
-                    )
-                    conn.execute("PRAGMA journal_mode=WAL;")
+            retry_sleep = False
+            with self._lock:
+                conn = None
+                try:
+                    conn = self._acquire_conn(isolation_level=None)
+                    if not self._is_memory:
+                        conn.execute("PRAGMA journal_mode=WAL;")
                     conn.execute("PRAGMA busy_timeout=30000;")
                     conn.execute("BEGIN IMMEDIATE;")
                     row = conn.execute(
@@ -229,31 +259,32 @@ class SQLiteTaskQueue(BaseTaskQueue):
                     else:
                         conn.execute("COMMIT;")
                         return None
-            except sqlite3.OperationalError as exc:
-                if conn is not None:
-                    try:
-                        conn.execute("ROLLBACK;")
-                    except Exception:
-                        pass
-                if "locked" in str(exc).lower() and attempt < max_attempts - 1:
-                    time.sleep(random.uniform(0.01, 0.08) * (2 ** attempt))
-                    continue
-                raise
-            except Exception:
-                if conn is not None:
-                    try:
-                        conn.execute("ROLLBACK;")
-                    except Exception:
-                        _ = "handled_expected_exception"
-                raise
-            finally:
-                if conn is not None:
-                    conn.close()
+                except sqlite3.OperationalError as exc:
+                    if conn is not None:
+                        try:
+                            conn.execute("ROLLBACK;")
+                        except Exception as rb_exc:
+                            logger.debug(f"SQLiteTaskQueue rollback skipped: {rb_exc}")
+                    if "locked" in str(exc).lower() and attempt < max_attempts - 1:
+                        retry_sleep = True
+                    else:
+                        raise
+                except Exception:
+                    if conn is not None:
+                        try:
+                            conn.execute("ROLLBACK;")
+                        except Exception as rb_exc:
+                            logger.debug(f"SQLiteTaskQueue rollback skipped: {rb_exc}")
+                    raise
+                finally:
+                    self._release_conn(conn)
+            if retry_sleep:
+                time.sleep(random.uniform(0.01, 0.08) * (2 ** attempt))
         return None
 
     def complete_task(self, task_id: Union[int, str]) -> None:
         with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=self.timeout, check_same_thread=False)
+            conn = self._acquire_conn()
             try:
                 conn.execute(
                     "UPDATE tasks SET status='completed', completed_at=?, leased_until=0.0 WHERE id=?",
@@ -261,11 +292,11 @@ class SQLiteTaskQueue(BaseTaskQueue):
                 )
                 conn.commit()
             finally:
-                conn.close()
+                self._release_conn(conn)
 
     def fail_task(self, task_id: Union[int, str], max_retries: int = 3) -> None:
         with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=self.timeout, check_same_thread=False)
+            conn = self._acquire_conn()
             try:
                 row = conn.execute("SELECT status FROM tasks WHERE id=?", (int(task_id),)).fetchone()
                 if not row:
@@ -279,13 +310,13 @@ class SQLiteTaskQueue(BaseTaskQueue):
                     conn.execute("UPDATE tasks SET status=?, leased_until=0.0 WHERE id=?", (f"retry:{attempt}", int(task_id)))
                 conn.commit()
             finally:
-                conn.close()
+                self._release_conn(conn)
 
     def heartbeat_task(self, task_id: Union[int, str], extend_sec: Optional[float] = None) -> bool:
         duration = self.lease_timeout_sec if extend_sec is None else float(extend_sec)
         now = time.time()
         with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=self.timeout, check_same_thread=False)
+            conn = self._acquire_conn()
             try:
                 row = conn.execute("SELECT status FROM tasks WHERE id=?", (int(task_id),)).fetchone()
                 if not row:
@@ -297,19 +328,15 @@ class SQLiteTaskQueue(BaseTaskQueue):
                 conn.commit()
                 return True
             finally:
-                conn.close()
+                self._release_conn(conn)
 
     def reclaim_expired_leases(self, max_retries: int = 3) -> int:
         now = time.time()
         with self._lock:
-            conn = sqlite3.connect(
-                self.db_path,
-                timeout=self.timeout,
-                isolation_level=None,
-                check_same_thread=False,
-            )
+            conn = self._acquire_conn(isolation_level=None)
             try:
-                conn.execute("PRAGMA journal_mode=WAL;")
+                if not self._is_memory:
+                    conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute("PRAGMA busy_timeout=30000;")
                 conn.execute("BEGIN IMMEDIATE;")
                 rows = conn.execute(
@@ -345,8 +372,7 @@ class SQLiteTaskQueue(BaseTaskQueue):
                         pass
                 raise
             finally:
-                if conn is not None:
-                    conn.close()
+                self._release_conn(conn)
 
 
 class RedisTaskQueue(BaseTaskQueue):
@@ -480,6 +506,8 @@ class RedisTaskQueue(BaseTaskQueue):
         with self._lock:
             task_key = f"{self.prefix}:task:{task_id}"
             data = self._client.hgetall(task_key)
+            if not data:
+                return
             retries = int(data.get("retries", 0)) + 1
             priority = float(data.get("priority", 0))
 
@@ -572,6 +600,7 @@ class PostgresTaskQueue(BaseTaskQueue):
         super().__init__(lease_timeout_sec=lease_timeout_sec)
         self.uri = uri
         self.kwargs = kwargs
+        self._pool_lock = threading.Lock()
         if pool is not None:
             self._pool = pool
         else:
@@ -581,7 +610,9 @@ class PostgresTaskQueue(BaseTaskQueue):
 
     def _get_connection(self) -> Any:
         if self._pool is None:
-            self._pool = psycopg2_pool.ThreadedConnectionPool(1, 10, self.uri, **self.kwargs)
+            with self._pool_lock:
+                if self._pool is None:
+                    self._pool = psycopg2_pool.ThreadedConnectionPool(1, 10, self.uri, **self.kwargs)
         return self._pool.getconn()
 
     def _release_connection(self, conn: Any) -> None:
@@ -594,6 +625,12 @@ class PostgresTaskQueue(BaseTaskQueue):
             with conn.cursor() as cur:
                 cur.execute(POSTGRES_TASK_QUEUE_SCHEMA)
             conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -608,6 +645,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                 task_id = cur.fetchone()[0]
             conn.commit()
             return int(task_id)
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -640,6 +683,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                 )
             conn.commit()
             return {"id": task_id, "url": url, "operation": operation}
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -652,6 +701,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                     (int(task_id),),
                 )
             conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -662,6 +717,7 @@ class PostgresTaskQueue(BaseTaskQueue):
                 cur.execute("SELECT status FROM tasks WHERE id = %s;", (int(task_id),))
                 row = cur.fetchone()
                 if not row:
+                    conn.commit()
                     return
                 status = str(row[0] or "")
                 attempt = _extract_retry_count(status) + 1
@@ -671,6 +727,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                 else:
                     cur.execute("UPDATE tasks SET status = %s, leased_until = 0.0 WHERE id = %s;", (f"retry:{attempt}", int(task_id)))
             conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -687,6 +749,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                 row = cur.fetchone()
             conn.commit()
             return row is not None
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 
@@ -722,6 +790,12 @@ class PostgresTaskQueue(BaseTaskQueue):
                     reclaimed += 1
             conn.commit()
             return reclaimed
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             self._release_connection(conn)
 

@@ -22,7 +22,8 @@ class StatusGranularCircuitBreaker:
     def register_failure(self, error_type: str) -> None:
         now = time.time()
         self.failures.append((now, error_type))
-        recent_failures = [f for f in self.failures if now - f[0] < 60.0]
+        self.failures = [f for f in self.failures if now - f[0] < 60.0]
+        recent_failures = self.failures
 
         if len(recent_failures) >= self.threshold:
             self.state = "OPEN"

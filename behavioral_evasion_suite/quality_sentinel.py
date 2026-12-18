@@ -23,10 +23,18 @@ class QualitySentinel:
 
     def check_honeypots(self, element_metadata: Dict[str, Any]) -> bool:
         """Screens elements to identify display:none or zero-height honeypots."""
-        style = element_metadata.get("style", {}).get("display", "").lower()
-        opacity = float(element_metadata.get("style", {}).get("opacity", "1.0"))
-        height = float(element_metadata.get("boundingBox", {}).get("height", "10"))
-        width = float(element_metadata.get("boundingBox", {}).get("width", "10"))
+        if "boundingBox" in element_metadata and element_metadata.get("boundingBox") is None:
+            logger.warning("QualitySentinel: Detected visually hidden Honeypot element (boundingBox=None)!")
+            return True
+        style_dict = element_metadata.get("style") or {}
+        bbox_dict = element_metadata.get("boundingBox") or {}
+        style = str(style_dict.get("display") or "").lower()
+        raw_opacity = style_dict.get("opacity")
+        opacity = 1.0 if raw_opacity in (None, "") else float(raw_opacity)
+        raw_height = bbox_dict.get("height")
+        raw_width = bbox_dict.get("width")
+        height = 10.0 if raw_height in (None, "") else float(raw_height)
+        width = 10.0 if raw_width in (None, "") else float(raw_width)
 
         if "none" in style or opacity == 0.0 or height <= 0 or width <= 0:
             logger.warning("QualitySentinel: Detected visually hidden Honeypot element!")

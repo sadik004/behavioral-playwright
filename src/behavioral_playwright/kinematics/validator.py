@@ -323,8 +323,8 @@ class BiometricDistributionValidator:
                     dwell = ts - keydown_times[key]
                     dwells.append(dwell)
 
-        dwell_base = human_dwell_baseline or self._human_dwell_time_baseline
-        flight_base = human_flight_baseline or self._human_flight_time_baseline
+        dwell_base = human_dwell_baseline if human_dwell_baseline is not None else self._human_dwell_time_baseline
+        flight_base = human_flight_baseline if human_flight_baseline is not None else self._human_flight_time_baseline
 
         dwell_eval = self.evaluate_distribution_alignment(dwells, human_baseline=dwell_base)
         flight_eval = self.evaluate_distribution_alignment(flights, human_baseline=flight_base)

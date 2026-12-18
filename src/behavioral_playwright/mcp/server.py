@@ -54,7 +54,7 @@ class McpServer:
             arguments = params.get("arguments", {})
             result = await self.dispatcher.execute_tool(tool_name, arguments)
             
-            is_error = "error" in result
+            is_error = isinstance(result, dict) and bool(result.get("error"))
             content_text = json.dumps(result, indent=2)
             res_dict: Dict[str, Any] = {
                 "content": [{"type": "text", "text": content_text}],
@@ -135,8 +135,25 @@ class McpServer:
         }
 
 
+def _run_self_test(server: McpServer) -> None:
+    async def _check() -> Dict[str, Any]:
+        init_resp = await server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        list_resp = await server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        ping_resp = await server.handle_request({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}})
+        return {
+            "ok": bool(init_resp and list_resp and ping_resp),
+            "protocolVersion": (init_resp or {}).get("result", {}).get("protocolVersion"),
+            "toolCount": len((list_resp or {}).get("result", {}).get("tools", [])),
+        }
+
+    print(json.dumps(asyncio.run(_check())))
+
+
 def main() -> None:
     server = McpServer()
+    if "--test" in sys.argv[1:]:
+        _run_self_test(server)
+        return
     asyncio.run(server.run_stdio())
 
 

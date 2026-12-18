@@ -99,8 +99,10 @@ class PlaywrightProvider(BaseBrowserProvider):
             raise
 
         def _close() -> None:
-            browser.close()
-            pw.stop()
+            try:
+                browser.close()
+            finally:
+                pw.stop()
 
         return BrowserSession(self.display_name, browser, _close)
 
@@ -126,8 +128,10 @@ class PatchrightProvider(BaseBrowserProvider):
             raise
 
         def _close() -> None:
-            browser.close()
-            pw.stop()
+            try:
+                browser.close()
+            finally:
+                pw.stop()
 
         return BrowserSession(self.display_name, browser, _close)
 

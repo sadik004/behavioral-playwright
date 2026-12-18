@@ -17,7 +17,7 @@ class SessionHandoff:
 
     """Manages browser session handoffs (cookies, local/session storage)."""
 
-    def __init__(self, page: PageSession) -> None:
+    def __init__(self, page: Optional[PageSession] = None) -> None:
         self.page = page
 
     # ------------------------------------------------------------------
@@ -34,6 +34,8 @@ class SessionHandoff:
         - sessionStorage for the current origin (via page.evaluate)
         - current URL (as metadata)
         """
+        if self.page is None:
+            raise RuntimeError("SessionHandoff requires an active PageSession for export/restore.")
         context = getattr(self.page.raw_page, "context", None)
         current_url = await self.page.get_url()
 
@@ -75,6 +77,8 @@ class SessionHandoff:
         Note: For full cross-origin storage restoration, create a new
         context with `storage_state` instead.
         """
+        if self.page is None:
+            raise RuntimeError("SessionHandoff requires an active PageSession for export/restore.")
         if not isinstance(context_data, dict):
             raise TypeError("context_data must be a dict")
 
@@ -142,9 +146,14 @@ class SessionHandoff:
 
     async def _inject_local_storage(self, origins: List[Dict[str, Any]], current_url: Optional[str]) -> None:
         """Inject localStorage entries matching the current origin."""
+        from urllib.parse import urlparse
+        cur_parsed = urlparse(current_url) if current_url else None
+        cur_origin = (cur_parsed.scheme.lower(), cur_parsed.netloc.lower()) if cur_parsed and cur_parsed.scheme and cur_parsed.netloc else None
         for origin_data in origins:
             origin = origin_data.get("origin", "")
-            if not origin or not current_url or not current_url.startswith(origin):
+            orig_parsed = urlparse(origin) if origin else None
+            orig_key = (orig_parsed.scheme.lower(), orig_parsed.netloc.lower()) if orig_parsed and orig_parsed.scheme and orig_parsed.netloc else None
+            if not cur_origin or not orig_key or orig_key != cur_origin:
                 logger.debug("Skipping localStorage for non-matching origin: %s", origin)
                 continue
             for item in origin_data.get("localStorage", []):

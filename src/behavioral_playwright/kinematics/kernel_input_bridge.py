@@ -29,8 +29,21 @@ class MOUSEINPUT(ctypes.Structure):
     ]
 
 
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
 class INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT)]
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+    ]
 
 
 class INPUT(ctypes.Structure):
@@ -53,6 +66,9 @@ class WindowsKernelInputEventBridge:
     MOUSEEVENTF_RIGHTUP = 0x000c
     MOUSEEVENTF_ABSOLUTE = 0x8000
     INPUT_MOUSE = 0
+    INPUT_KEYBOARD = 1
+    KEYEVENTF_KEYUP = 0x0002
+    KEYEVENTF_UNICODE = 0x0004
 
     def __init__(self):
         self.is_available = sys.platform == "win32"
@@ -100,6 +116,36 @@ class WindowsKernelInputEventBridge:
             logger.debug(f"Windows SendInput dispatch failed: {e}")
             return False
 
+    def send_keystrokes(self, text: str) -> bool:
+        """Dispatches authentic Windows kernel Unicode keystroke events via SendInput."""
+        if not self.is_available or not self._user32:
+            return False
+        if not text:
+            return True
+
+        try:
+            extra = ctypes.c_ulong(0)
+            sent = 0
+            total = 0
+            for ch in text:
+                code_unit = ord(ch)
+                for flags in (self.KEYEVENTF_UNICODE, self.KEYEVENTF_UNICODE | self.KEYEVENTF_KEYUP):
+                    inp = INPUT()
+                    inp.type = self.INPUT_KEYBOARD
+                    inp.union.ki = KEYBDINPUT(
+                        wVk=0,
+                        wScan=code_unit,
+                        dwFlags=flags,
+                        time=0,
+                        dwExtraInfo=ctypes.pointer(extra),
+                    )
+                    total += 1
+                    sent += int(self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)))
+            return sent == total
+        except Exception as e:
+            logger.debug(f"Windows SendInput keystrokes failed: {e}")
+            return False
+
 
 # =============================================================================
 # 2. LINUX UINPUT KERNEL BRIDGE
@@ -118,8 +164,9 @@ class OSKernelInputEventBridge:
         self.is_available = sys.platform.startswith("linux") and os.path.exists(uinput_path) and os.access(uinput_path, os.W_OK)
 
     def serialize_linux_input_event(self, type_: int, code: int, value: int) -> bytes:
-        sec = int(time.time())
-        usec = int((time.time() - sec) * 1e6)
+        now = time.time()
+        sec = int(now)
+        usec = max(0, min(999_999, int((now - sec) * 1e6)))
         return struct.pack("QQHHi", sec, usec, type_, code, value)
 
     def generate_kernel_mouse_move_bytes(self, dx: float, dy: float) -> bytes:
@@ -136,6 +183,29 @@ class OSKernelInputEventBridge:
         e2 = self.serialize_linux_input_event(self.EV_REL, self.REL_Y, dy_int)
         e3 = self.serialize_linux_input_event(self.EV_SYN, 0, 0)
         return e1 + e2 + e3
+
+    def generate_kernel_key_events_bytes(self, text: str) -> bytes:
+        """Serializes Linux EV_KEY + EV_SYN input_event packets for a text payload."""
+        chunks: List[bytes] = []
+        for ch in text:
+            keycode = max(1, min(255, ord(ch) & 0xFF))
+            chunks.append(self.serialize_linux_input_event(self.EV_KEY, keycode, 1))
+            chunks.append(self.serialize_linux_input_event(self.EV_SYN, 0, 0))
+            chunks.append(self.serialize_linux_input_event(self.EV_KEY, keycode, 0))
+            chunks.append(self.serialize_linux_input_event(self.EV_SYN, 0, 0))
+        return b"".join(chunks)
+
+    def write_events(self, raw_bytes: bytes) -> bool:
+        """Writes raw input_event bytes to /dev/uinput with OSError handling."""
+        if not raw_bytes or not self.is_available:
+            return False
+        try:
+            with open(self.uinput_path, "wb") as kdev:
+                kdev.write(raw_bytes)
+            return True
+        except OSError as e:
+            logger.debug(f"uinput write failed ({self.uinput_path}): {e}")
+            return False
 
 
 # =============================================================================

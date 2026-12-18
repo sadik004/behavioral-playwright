@@ -75,15 +75,59 @@ class IdentityAnchor:
     def __init__(self, proxy_pool: Optional[List[str]] = None, user_agent: Optional[str] = None):
         self.proxy_pool = list(proxy_pool) if proxy_pool is not None else []
         self.current_proxy_idx = 0
+        self.quarantined_proxies: Dict[str, float] = {}
         self.user_agent = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         self.viewport = {"width": 1920, "height": 1080}
         self.timezone_id = "America/New_York"
         self.locale = "en-US"
 
-    def get_current_proxy(self) -> Optional[str]:
+    def _is_proxy_quarantined(self, proxy: str, now: float) -> bool:
+        exp = self.quarantined_proxies.get(proxy)
+        if exp is None:
+            return False
+        if now >= exp:
+            self.quarantined_proxies.pop(proxy, None)
+            return False
+        return True
+
+    def get_current_proxy(self, now: Optional[float] = None) -> Optional[str]:
         if not self.proxy_pool:
             return None
-        return self.proxy_pool[self.current_proxy_idx % len(self.proxy_pool)]
+        ts = now if now is not None else time.time()
+        n = len(self.proxy_pool)
+        for offset in range(n):
+            idx = (self.current_proxy_idx + offset) % n
+            cand = self.proxy_pool[idx]
+            if not self._is_proxy_quarantined(cand, ts):
+                self.current_proxy_idx = idx
+                return cand
+        return None
+
+    def quarantine_and_rotate(
+        self,
+        proxy_url: Optional[str] = None,
+        quarantine_seconds: float = 120.0,
+        now: Optional[float] = None,
+    ) -> Optional[str]:
+        """Quarantines the failing proxy and rotates to the next healthy proxy (or None if exhausted)."""
+        ts = now if now is not None else time.time()
+        if not self.proxy_pool:
+            return None
+
+        target = proxy_url or self.proxy_pool[self.current_proxy_idx % len(self.proxy_pool)]
+        if target:
+            self.quarantined_proxies[target] = ts + float(quarantine_seconds)
+
+        n = len(self.proxy_pool)
+        for offset in range(1, n + 1):
+            idx = (self.current_proxy_idx + offset) % n
+            cand = self.proxy_pool[idx]
+            if not self._is_proxy_quarantined(cand, ts):
+                self.current_proxy_idx = idx
+                return cand
+
+        logger.warning("All persona proxies quarantined. Fallback to None (direct/abort).")
+        return None
 
     def rotate_proxy_on_failure(self) -> Optional[str]:
         """TLA+ Deadlock Fix: Safely rotates proxy or transitions to direct connection if pool is exhausted."""
